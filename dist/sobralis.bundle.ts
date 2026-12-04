@@ -271,6 +271,28 @@ function slotText(start, s, long = false) {
 }
 var UserError = class extends Error {
 };
+var PREMIUM_EMOJI = {
+  "\u{1F4C5}": "5413879192267805083",
+  "\u{1F5D3}": "5413879192267805083",
+  "\u23F1": "5897851045077324433",
+  "\u23F0": "5413704112220949842",
+  "\u2705": "5427009714745517609",
+  "\u270F\uFE0F": "5334673106202010226",
+  "\u{1F389}": "5436040291507247633",
+  "\u{1F44B}": "5472055112702629499",
+  "\u{1F44D}": "5469770542288478598",
+  "\u{1F465}": "5372926953978341366",
+  "\u{1F4CA}": "5431577498364158238",
+  "\u{1F615}": "5373272140499918095",
+  "\u{1F64C}": "5469645992531862101",
+  "\u{1F914}": "5370724846936267183",
+  "\u{1F9EA}": "5411512278740640309",
+  "\u26A0\uFE0F": "5447644880824181073"
+};
+var EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+function premiumize(html) {
+  return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
+}
 var Bot = class {
   sql;
   tg;
@@ -288,11 +310,31 @@ var Bot = class {
     return this.me;
   }
   // ---- отправка ----
-  send(chatId, text, extra = {}) {
-    return this.tg("sendMessage", { chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true, ...extra });
+  premium = true;
+  // выключается сам, если Telegram не разрешает премиум-эмодзи
+  async send(chatId, text, extra = {}) {
+    const base = { chat_id: chatId, parse_mode: "HTML", disable_web_page_preview: true, ...extra };
+    if (this.premium && this.env.premiumEmoji !== false) {
+      try {
+        return await this.tg("sendMessage", { ...base, text: premiumize(text) });
+      } catch (e) {
+        if (!/emoji|ENTIT|entit/i.test(String(e))) throw e;
+        this.premium = false;
+      }
+    }
+    return this.tg("sendMessage", { ...base, text });
   }
-  edit(chatId, messageId, text, extra = {}) {
-    return this.tg("editMessageText", { chat_id: chatId, message_id: messageId, text, parse_mode: "HTML", disable_web_page_preview: true, ...extra }).catch(() => null);
+  async edit(chatId, messageId, text, extra = {}) {
+    const base = { chat_id: chatId, message_id: messageId, parse_mode: "HTML", disable_web_page_preview: true, ...extra };
+    if (this.premium && this.env.premiumEmoji !== false) {
+      try {
+        return await this.tg("editMessageText", { ...base, text: premiumize(text) });
+      } catch (e) {
+        if (!/emoji|ENTIT|entit/i.test(String(e))) return null;
+        this.premium = false;
+      }
+    }
+    return this.tg("editMessageText", { ...base, text }).catch(() => null);
   }
   answer(cbId, text, alert = false) {
     return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert }).catch(() => null);
@@ -780,7 +822,7 @@ ${esc(m.organizer_name)}, \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043
     const rows = await this.sql`select user_id, user_name from responses where round_id = ${r.id} and confirmed`;
     const going = rows.filter((x) => slot.who.includes(x.user_id));
     const notGoing = rows.filter((x) => !slot.who.includes(x.user_id));
-    const text = `\u2705 <b>${esc(m.title)}</b>
+    const text = `\u{1F389} <b>${esc(m.title)}</b> \u2014 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438\u0441\u044C!
 \u{1F5D3} ${slotText(r.created_at, slot, true)}
 \u{1F465} \u0418\u0434\u0443\u0442: ${going.map((g) => esc(g.user_name)).join(", ") || "\u2014"}` + (notGoing.length ? `
 \u{1F645} \u041D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${notGoing.map((g) => esc(g.user_name)).join(", ")}` : "") + (m.recurrence === "weekly" && r.next_round_at ? `
