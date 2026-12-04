@@ -23,6 +23,7 @@ export interface Deps {
     dashboardUrl?: string;     // ссылка на панель метрик
     remindAfterHours?: number; // через сколько часов напоминать (по умолчанию 12)
     llm?: { apiKey: string; baseUrl?: string; model?: string } | null;
+    premiumEmoji?: boolean;    // анимированные эмодзи (нужен Premium у владельца бота)
   };
 }
 
@@ -63,6 +64,23 @@ function slotText(start: Date, s: { dow: number; start: number; end: number }, l
 
 export class UserError extends Error {}
 
+// ---------- премиум-эмодзи ----------
+// Анимированные эмодзи из наборов Telegram (RestrictedEmoji, NewsEmoji, TgPremiumIcon).
+// Боту они доступны, если у владельца бота есть Telegram Premium. Если Telegram
+// откажет, сообщение уйдёт с обычными эмодзи (см. Bot.send).
+const PREMIUM_EMOJI: Record<string, string> = {
+  "📅": "5413879192267805083", "🗓": "5413879192267805083", "⏱": "5897851045077324433",
+  "⏰": "5413704112220949842", "✅": "5427009714745517609", "✏️": "5334673106202010226",
+  "🎉": "5436040291507247633", "👋": "5472055112702629499", "👍": "5469770542288478598",
+  "👥": "5372926953978341366", "📊": "5431577498364158238", "😕": "5373272140499918095",
+  "🙌": "5469645992531862101", "🤔": "5370724846936267183", "🧪": "5411512278740640309",
+  "⚠️": "5447644880824181073",
+};
+const EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+export function premiumize(html: string) {
+  return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
+}
+
 // ---------- основной класс ----------
 
 export class Bot {
@@ -79,12 +97,28 @@ export class Bot {
   }
 
   // ---- отправка ----
-  send(chatId: number, text: string, extra: Record<string, unknown> = {}) {
-    return this.tg("sendMessage", { chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true, ...extra });
+  premium = true; // выключается сам, если Telegram не разрешает премиум-эмодзи
+  async send(chatId: number, text: string, extra: Record<string, unknown> = {}) {
+    const base = { chat_id: chatId, parse_mode: "HTML", disable_web_page_preview: true, ...extra };
+    if (this.premium && this.env.premiumEmoji !== false) {
+      try {
+        return await this.tg("sendMessage", { ...base, text: premiumize(text) });
+      } catch (e) {
+        if (!/emoji|ENTIT|entit/i.test(String(e))) throw e;
+        this.premium = false; // нет Premium у владельца — дальше шлём обычные эмодзи
+      }
+    }
+    return this.tg("sendMessage", { ...base, text });
   }
-  edit(chatId: number, messageId: number, text: string, extra: Record<string, unknown> = {}) {
-    return this.tg("editMessageText", { chat_id: chatId, message_id: messageId, text, parse_mode: "HTML", disable_web_page_preview: true, ...extra })
-      .catch(() => null); // «message is not modified» и подобное не считаем ошибкой
+  async edit(chatId: number, messageId: number, text: string, extra: Record<string, unknown> = {}) {
+    const base = { chat_id: chatId, message_id: messageId, parse_mode: "HTML", disable_web_page_preview: true, ...extra };
+    if (this.premium && this.env.premiumEmoji !== false) {
+      try { return await this.tg("editMessageText", { ...base, text: premiumize(text) }); } catch (e) {
+        if (!/emoji|ENTIT|entit/i.test(String(e))) return null; // «message is not modified» и подобное не ошибка
+        this.premium = false;
+      }
+    }
+    return this.tg("editMessageText", { ...base, text }).catch(() => null);
   }
   answer(cbId: string, text?: string, alert = false) {
     return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert }).catch(() => null);
@@ -559,7 +593,7 @@ export class Bot {
     const going = rows.filter((x: { user_id: number }) => slot.who.includes(x.user_id));
     const notGoing = rows.filter((x: { user_id: number }) => !slot.who.includes(x.user_id));
     const text =
-      `✅ <b>${esc(m.title)}</b>\n🗓 ${slotText(r.created_at, slot, true)}\n` +
+      `🎉 <b>${esc(m.title)}</b> — договорились!\n🗓 ${slotText(r.created_at, slot, true)}\n` +
       `👥 Идут: ${going.map((g: { user_name: string }) => esc(g.user_name)).join(", ") || "—"}` +
       (notGoing.length ? `\n🙅 Не смогут: ${notGoing.map((g: { user_name: string }) => esc(g.user_name)).join(", ")}` : "") +
       (m.recurrence === "weekly" && r.next_round_at ? `\n\n🔁 Новый опрос пришлю ${dayLabel(r.next_round_at)} сам.` : "");
