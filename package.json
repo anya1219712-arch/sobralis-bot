@@ -1,0 +1,20 @@
+{
+  "name": "sobralis",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "tsx test/parser.test.ts && tsx test/flow.test.ts",
+    "bundle": "node scripts/bundle.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "embedded-postgres": "^19.0.0-beta.20",
+    "esbuild": "^0.28.2",
+    "postgres": "^4.2.0",
+    "tsx": "^4.23.15"
+  },
+  "type": "module"
+}
