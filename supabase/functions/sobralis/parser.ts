@@ -1,0 +1,293 @@
+// Разбор свободного текста про удобное время: «чт после 19, пт не могу».
+// Работает без нейросети: правила для частых русских формулировок.
+// Результат: для каждого дня недели (1 = пн … 7 = вс) список интервалов в минутах
+// от полуночи; пустой список — «в этот день не могу».
+
+export type Interval = [number, number];
+export type Availability = Record<number, Interval[]>;
+export interface Parsed {
+  days: Availability; // только дни, о которых человек что-то сказал
+  noneThisWeek?: boolean; // «на этой неделе не смогу»
+}
+
+export const DAY_SHORT = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+export const DAY_FULL = ["", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+
+export const DAY_START = 9 * 60; // «весь день» = 9:00–23:00
+export const DAY_END = 23 * 60;
+
+const DAY_WORDS: [RegExp, number[]][] = [
+  [/^(пн|пнд|понед\S*|понедельн\S*)$/, [1]],
+  [/^(вт|втр|вторн\S*|вторник\S*)$/, [2]],
+  [/^(ср|срд|сред\S*|среду)$/, [3]],
+  [/^(чт|чтв|четв\S*|четверг\S*)$/, [4]],
+  [/^(пт|птн|пятн\S*|пятниц\S*)$/, [5]],
+  [/^(сб|суб|субб\S*|суббот\S*)$/, [6]],
+  [/^(вс|вск|воскр\S*|воскресен\S*)$/, [7]],
+  [/^(будни|будням|будний|будние|буднях|рабочие|рабочим)$/, [1, 2, 3, 4, 5]],
+  [/^(выходные|выходных|выходным|выхи|выхах)$/, [6, 7]],
+];
+
+const NEG = /(не\s*мог\S*|не\s*смог\S*|не\s*получ\S*|не\s*выйд\S*|не\s*буд\S*|нет|занят\S*|пас|без\s*меня|не\s*вариант)/;
+
+function fmt(m: number) {
+  const h = Math.floor(m / 60), mm = m % 60;
+  return `${h}:${mm.toString().padStart(2, "0")}`;
+}
+
+/** Нормализация: нижний регистр, ё→е, тире и «до» между числами. */
+function norm(s: string) {
+  return s
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[–—−]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hourFix(h: number, ctx: string, isEnd = false) {
+  // «после 7» скорее вечер; «7 утра» — утро
+  if (/утр/.test(ctx)) return h === 12 ? 0 : h;
+  if (/(вечер|веч|дня|ночи)/.test(ctx) && h < 12) return h + 12;
+  if (h >= 1 && h <= 7) return h + 12;
+  if (isEnd && h === 0) return 24;
+  return h;
+}
+
+function toMin(hStr: string, mStr: string | undefined, ctx: string, isEnd = false) {
+  const h = hourFix(parseInt(hStr, 10), ctx, isEnd);
+  const m = mStr ? parseInt(mStr, 10) : 0;
+  if (h > 24 || m > 59) return null;
+  return Math.min(h * 60 + m, 24 * 60);
+}
+
+const T = String.raw`(\d{1,2})(?:[:.](\d{2}))?`;
+
+/** Ищет время в куске текста. Возвращает интервал или null. */
+export function parseTime(clause: string): Interval | null {
+  let m: RegExpMatchArray | null;
+  // 19-21, с 19 до 21, 19:30-21, от 10 до 14
+  m = clause.match(new RegExp(String.raw`(?:с|от)?\s*${T}\s*(?:-|до|по)\s*${T}(\s*\S+)?`));
+  if (m) {
+    const ctx = m[5] || "";
+    let a = toMin(m[1], m[2], ctx), b = toMin(m[3], m[4], ctx, true);
+    if (a != null && b != null) {
+      if (b <= a && b + 12 * 60 <= 24 * 60) b += 12 * 60; // «с 10 до 2» → до 14
+      if (b > a) return [a, b];
+    }
+  }
+  // после 19, с 19, от 19, начиная с 19, не раньше 19
+  m = clause.match(new RegExp(String.raw`(?:после|с|от|не\s*раньше|начиная\s*с)\s*${T}(\s*\S+)?`));
+  if (m) {
+    const a = toMin(m[1], m[2], m[3] || "");
+    if (a != null) return [a, Math.max(DAY_END, a + 60)];
+  }
+  // до 15, не позже 15
+  m = clause.match(new RegExp(String.raw`(?:до|не\s*позже|не\s*позднее)\s*${T}(\s*\S+)?`));
+  if (m) {
+    const b = toMin(m[1], m[2], m[3] || "", true);
+    if (b != null && b > DAY_START) return [DAY_START, b];
+  }
+  // в 19, к 19, на 19
+  m = clause.match(new RegExp(String.raw`(?:^|\s)(?:в|к|на|около)\s*${T}(\s*\S+)?`));
+  if (m) {
+    const a = toMin(m[1], m[2], m[3] || "");
+    if (a != null) return [a, a + 180];
+  }
+  if (/утр/.test(clause)) return [9 * 60, 12 * 60];
+  if (/обед/.test(clause)) return [12 * 60, 15 * 60];
+  if (/(днем|днём|днeм|день\b|в течение дня)/.test(clause) && !/любой день|каждый день|весь день/.test(clause)) return [12 * 60, 18 * 60];
+  if (/после работы/.test(clause)) return [19 * 60, DAY_END];
+  if (/вечер/.test(clause)) return [18 * 60, DAY_END];
+  if (/весь день|целый день|в любое время|когда угодно/.test(clause)) return [DAY_START, DAY_END];
+  return null;
+}
+
+/** Дни, упомянутые в куске текста (с учётом диапазонов «пн-ср», «с пн по ср»). */
+export function parseDays(clause: string, roundStartDow?: number): number[] {
+  const words = clause.split(/[^a-zа-я0-9-]+/).flatMap((w) => w.split(/(?<=[а-я])-(?=[а-я])/));
+  const found: number[] = [];
+  const dayOf = (w: string): number[] | null => {
+    for (const [re, d] of DAY_WORDS) if (re.test(w)) return d;
+    return null;
+  };
+  // диапазоны
+  const rangeRe = /(?:с\s+)?([а-я]+)\s*(?:-|по)\s*([а-я]+)/g;
+  let r: RegExpExecArray | null;
+  while ((r = rangeRe.exec(clause))) {
+    const a = dayOf(r[1]), b = dayOf(r[2]);
+    if (a && b && a.length === 1 && b.length === 1 && a[0] < b[0]) {
+      for (let d = a[0]; d <= b[0]; d++) found.push(d);
+    }
+  }
+  for (const w of words) {
+    const d = dayOf(w);
+    if (d) found.push(...d);
+  }
+  if (roundStartDow) {
+    if (/послезавтра/.test(clause)) found.push(((roundStartDow + 1) % 7) + 1);
+    else if (/завтра/.test(clause)) found.push((roundStartDow % 7) + 1);
+    if (/сегодня/.test(clause)) found.push(roundStartDow);
+  }
+  if (/(любой|каждый|всю неделю|все дни|в любой|ежедневно|когда угодно)/.test(clause)) found.push(1, 2, 3, 4, 5, 6, 7);
+  return [...new Set(found)].sort();
+}
+
+/**
+ * Главная функция. roundStartDow — день недели начала раунда (для «завтра»).
+ * Возвращает null, если не удалось понять ни дня, ни времени.
+ */
+export function parseAvailability(text: string, roundStartDow?: number): Parsed | null {
+  const s = norm(text);
+  if (!s) return null;
+  if (/^(не\s*смогу|не\s*могу|пас|без меня|не получится)\.?!?$/.test(s) ||
+      /(на этой неделе|всю неделю|эту неделю)\s*(не\s*мог|не\s*смог|занят|никак|пас)/.test(s) ||
+      /(не\s*смогу|не\s*могу|занят\S*)\s*(на этой неделе|всю неделю|эту неделю)/.test(s)) {
+    return { days: {}, noneThisWeek: true };
+  }
+
+  const days: Availability = {};
+  let exceptDays: number[] = [];
+  const kr = s.match(/кроме\s+([а-я ,и-]+)/);
+  if (kr) exceptDays = parseDays(kr[1], roundStartDow);
+
+  const clauses = s.replace(/кроме\s+[а-я ,и-]+/, " ").split(/[,;!?\n]|\.(?!\d)|\s(?:а|но)\s|\s(?:и|или)\s(?=(?:в |во |на )?(?:пн|вт|ср|чт|пт|сб|вс|понед|вторн|сред|четв|пятн|субб|воскр|выходн|будн))/).map((c) => c.trim()).filter(Boolean);
+  let lastDays: number[] = [];
+  let pending: number[] = []; // «пн, вт до 15» — дни без времени ждут время из следующего куска
+  let anyTimeWithoutDay: Interval | null = null;
+
+  for (const c of clauses) {
+    const ds = parseDays(c, roundStartDow);
+    const t = parseTime(c);
+    const neg = NEG.test(c);
+    const target = ds.length ? ds : lastDays;
+    if (ds.length) lastDays = ds;
+    if (neg && target.length && !t) {
+      for (const d of target) days[d] = [];
+      continue;
+    }
+    if (neg && t && target.length) {
+      // «в пт не могу до 18» → пт после 18
+      for (const d of target) {
+        if (t[0] <= DAY_START) days[d] = [[t[1], DAY_END]];
+        else days[d] = [[DAY_START, t[0]]];
+      }
+      continue;
+    }
+    if (t && pending.length) {
+      for (const d of pending) days[d] = [t];
+      pending = [];
+    }
+    if (!target.length) {
+      if (t) anyTimeWithoutDay = t;
+      continue;
+    }
+    if (ds.length && !t && !neg) {
+      pending = [...ds];
+      for (const d of ds) days[d] = [[DAY_START, DAY_END]];
+      continue;
+    }
+    pending = [];
+    for (const d of target) {
+      const iv: Interval = t ?? [DAY_START, DAY_END];
+      if (!ds.length && days[d] && days[d].length && days[d][0][0] === DAY_START && days[d][0][1] === DAY_END) {
+        days[d] = [iv]; // уточнили время для дней из прошлого куска
+      } else {
+        days[d] = [...(days[d] || []), iv];
+      }
+    }
+  }
+
+  if (anyTimeWithoutDay) {
+    const known = Object.keys(days).map(Number);
+    const free = [1, 2, 3, 4, 5, 6, 7].filter((d) => !known.includes(d) && !exceptDays.includes(d));
+    if (!known.length || exceptDays.length) for (const d of free) days[d] = [anyTimeWithoutDay];
+  }
+  if (exceptDays.length) {
+    const known = Object.keys(days).map(Number).filter((d) => !exceptDays.includes(d));
+    if (!known.length) for (const d of [1, 2, 3, 4, 5, 6, 7]) if (!exceptDays.includes(d)) days[d] = [[DAY_START, DAY_END]];
+    for (const d of exceptDays) days[d] = [];
+  }
+
+  for (const d of Object.keys(days)) days[+d] = mergeIntervals(days[+d]);
+  if (!Object.keys(days).length) return null;
+  return { days };
+}
+
+export function mergeIntervals(list: Interval[]): Interval[] {
+  const a = [...list].sort((x, y) => x[0] - y[0]);
+  const out: Interval[] = [];
+  for (const iv of a) {
+    const last = out[out.length - 1];
+    if (last && iv[0] <= last[1]) last[1] = Math.max(last[1], iv[1]);
+    else out.push([iv[0], iv[1]]);
+  }
+  return out;
+}
+
+/** «Чт с 19:00; Пт — не могу» */
+export function describe(p: Parsed): string {
+  if (p.noneThisWeek) return "на этой неделе не сможете";
+  const keys = Object.keys(p.days).map(Number).sort();
+  const can = keys.filter((d) => p.days[d].length);
+  const cannot = keys.filter((d) => !p.days[d].length);
+  const parts: string[] = [];
+  const ivText = (ivs: Interval[]) =>
+    ivs.map(([a, b]) => (a === DAY_START && b === DAY_END ? "весь день" : b >= DAY_END ? `с ${fmt(a)}` : a <= DAY_START ? `до ${fmt(b)}` : `${fmt(a)}–${fmt(b)}`)).join(", ");
+  // объединяем дни с одинаковым временем
+  const groups = new Map<string, number[]>();
+  for (const d of can) {
+    const k = ivText(p.days[d]);
+    groups.set(k, [...(groups.get(k) || []), d]);
+  }
+  for (const [k, ds] of groups) {
+    const dname = ds.length === 7 ? "Любой день" : ds.length === 5 && ds.join() === "1,2,3,4,5" ? "Будни" : ds.map((d) => DAY_SHORT[d]).join(", ");
+    parts.push(`${dname} — ${k}`);
+  }
+  if (cannot.length) parts.push(`${cannot.map((d) => DAY_SHORT[d]).join(", ")} — не можете`);
+  return parts.join("; ");
+}
+
+export function fmtTime(m: number) {
+  return fmt(m);
+}
+
+// ---------- подбор слотов ----------
+
+export interface Person { userId: number; name: string; parsed: Parsed }
+export interface Slot { dow: number; start: number; end: number; who: number[]; total: number }
+
+/**
+ * Ищет до `limit` вариантов времени длительностью `duration` минут.
+ * Сначала — где могут все ответившие, затем — где может больше всего людей.
+ * Варианты стараемся брать в разные дни.
+ */
+export function findSlots(people: Person[], duration: number, allowedDows: number[], limit = 3): Slot[] {
+  const active = people.filter((p) => !p.parsed.noneThisWeek);
+  const total = active.length;
+  if (!total) return [];
+  const cands: Slot[] = [];
+  for (const dow of allowedDows) {
+    for (let start = 8 * 60; start + duration <= 24 * 60; start += 30) {
+      const end = start + duration;
+      const who = active
+        .filter((p) => (p.parsed.days[dow] || []).some(([a, b]) => a <= start && b >= end))
+        .map((p) => p.userId);
+      if (who.length) cands.push({ dow, start, end, who, total });
+    }
+  }
+  // лучшие: больше людей → раньше по неделе → время ближе к 19:00
+  cands.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow) || Math.abs(x.start - 19 * 60) - Math.abs(y.start - 19 * 60));
+  const out: Slot[] = [];
+  for (const c of cands) {
+    if (out.length >= limit) break;
+    if (out.some((o) => o.dow === c.dow)) continue;
+    out.push(c);
+  }
+  for (const c of cands) {
+    if (out.length >= limit) break;
+    if (out.some((o) => o.dow === c.dow && Math.abs(o.start - c.start) < duration)) continue;
+    if (!out.includes(c)) out.push(c);
+  }
+  return out.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow));
+}
