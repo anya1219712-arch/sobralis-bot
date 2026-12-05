@@ -13,6 +13,14 @@ const sql = postgres("postgres://postgres:pw@localhost:54329/postgres", { onnoti
   types: { bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) } } });
 await sql.unsafe(readFileSync("supabase/migrations/001_schema.sql", "utf8"));
 await sql.unsafe(readFileSync("supabase/migrations/002_metrics.sql", "utf8"));
+await sql.unsafe(readFileSync("supabase/migrations/004_places.sql", "utf8"));
+await sql.unsafe(readFileSync("supabase/migrations/005_venues_seed.sql", "utf8"));
+const STATIONS = [
+  ["Курская", 55.758, 37.659], ["Китай-город", 55.757, 37.631], ["Маяковская", 55.770, 37.596], ["Чеховская", 55.765, 37.608],
+  ["Пушкинская", 55.766, 37.605], ["Сокол", 55.806, 37.515], ["Аэропорт", 55.800, 37.530], ["Автозаводская", 55.707, 37.657],
+  ["Парк культуры", 55.736, 37.595], ["Кропоткинская", 55.745, 37.603], ["Охотный ряд", 55.757, 37.615], ["Трубная", 55.768, 37.622],
+  ["Бауманская", 55.772, 37.679], ["Таганская", 55.742, 37.653], ["Площадь Революции", 55.757, 37.622],
+].map(([name, lat, lng]) => ({ name: name as string, lat: lat as number, lng: lng as number }));
 
 let t = new Date("2026-12-05T09:00:00Z"); // пятница 12:00 МСК
 const out: any[] = []; let mid = 100; let failTg = false;
@@ -23,7 +31,7 @@ const tg = async (method: string, p: any) => {
   if (method === "sendMessage") return { message_id: ++mid };
   return true;
 };
-const bot = new Bot({ sql, tg, now: () => t, env: { webhookSecret: "s", functionUrl: "x", remindAfterHours: 12 } });
+const bot = new Bot({ sql, tg, now: () => t, env: { webhookSecret: "s", functionUrl: "x", remindAfterHours: 12, loadStations: async () => STATIONS } });
 const G = { id: -1001, type: "supergroup", title: "Друзья" };
 const U = { ann: { id: 1, first_name: "Аня" }, ali: { id: 2, first_name: "Алина" }, tai: { id: 3, first_name: "Тая" }, out: { id: 4, first_name: "Чужой" } };
 let umid = 5000;
@@ -44,7 +52,7 @@ check("не организатор не может настраивать", (awa
 await press(U.ann, btn(durMsg, 0, 1));
 const invite = last(); const inviteId = mid;
 const [m] = await sql`select * from meetings`; const [r1] = await sql`select * from rounds`;
-check("встреча сохранена в базе и приглашение в группе", m.status === "active" && m.recurrence === "weekly" && r1.invite_message_id === inviteId && /Ответьте на это сообщение/.test(invite.text), { m, r1 });
+check("встреча сохранена в базе и приглашение в группе", m.status === "active" && m.recurrence === "weekly" && r1.invite_message_id === inviteId && /Напишите в чат/.test(invite.text), { m, r1 });
 
 // 2. Ответ свободным текстом
 await say(U.ali, "чт после 19, пт не могу", inviteId);
@@ -85,6 +93,22 @@ check("не организатор не может подбирать время
 await press(U.out, `x:${m.id}`);
 check("не организатор не может остановить повтор", (await sql`select status from meetings`)[0].status === "active");
 
+// 5b. Сообщения в общем чате без реплая
+const before5 = out.length;
+await say(U.ann, "интересно, он запишет это в базу?");
+check("обычная болтовня без времени — бот молчит", out.length === before5, out.slice(before5));
+await say(U.ali, "могу ещё в пт в 5");
+check("«могу ещё в пт в 5» без реплая — бот предлагает дополнить", /добавить ваш ответ/.test(last().text) && /Пт — 17:00–20:00/.test(last().text) && /Получится: <b>Чт — с 19:00; Пт — 17:00–20:00/.test(last().text), last());
+const addBtn = btn(last(), 0, 0);
+await press(U.tai, addBtn);
+check("чужое подтверждение дополнения не работает", (await sql`select parsed from responses where user_id = 2`)[0].parsed.days["5"].length === 0);
+await press(U.ali, addBtn); await press(U.ali, addBtn);
+const aliNow = (await sql`select * from responses where user_id = 2`)[0];
+check("дополнение сохранено, четверг не потерялся, дубля нет", aliNow.confirmed && aliNow.parsed.days["4"][0][0] === 1140 && aliNow.parsed.days["5"][0][0] === 1020 && (await sql`select count(*)::int n from responses where user_id = 2`)[0].n === 1, aliNow.parsed);
+await say(U.ali, "хотя нет, в пт не могу");
+await press(U.ali, btn(last(), 0, 1));
+check("«Нет» — ничего не меняет", /не записываю/.test(last("editMessageText").text) && (await sql`select parsed from responses where user_id = 2`)[0].parsed.days["5"].length === 1);
+
 // 6. Напоминание
 t = new Date(t.getTime() + 13 * 3600000);
 let res = await bot.tick(); await bot.tick();
@@ -97,6 +121,35 @@ check("до 3 вариантов, первый подходит всем", /Ва
 await press(U.ann, btn(slotsMsg, 0, 0)); await press(U.ann, btn(slotsMsg, 0, 0));
 const card = out.filter((o) => /🗓/.test(o.text ?? ""));
 check("карточка опубликована один раз, статус «подтверждена»", card.length === 1 && (await sql`select status from rounds`)[0].status === "confirmed" && /четверг, 10 декабря/.test(card[0].text), card);
+// 7b. Место встречи
+const placeMsg = out.find((o) => /Где встречаемся/.test(o.text ?? ""));
+check("после выбора времени бот спрашивает про место", !!placeMsg, null);
+const placeId = mid; // последнее сообщение бота — вопрос про место
+await say(U.ali, "я от Курской", placeId);
+await say(U.tai, "мне удобно с сокола");
+await say(U.ann, "Маяковская");
+const rp = (await sql`select place from rounds where number = 1`)[0].place;
+check("станции участников записаны (реплай и без реплая)", rp.stations["2"]?.station === "Курская" && rp.stations["3"]?.station === "Сокол" && rp.stations["1"]?.station === "Маяковская", rp.stations);
+await press(U.tai, `pf:${r1.id}:friends`);
+check("формат выбирает только организатор", !(await sql`select place from rounds where number = 1`)[0].place.format);
+await press(U.ann, `pf:${r1.id}:friends`); await press(U.ann, `pv:${r1.id}:quiet`);
+await press(U.ann, `pp:${r1.id}`);
+const places = last();
+check("бот предлагает 3 места посередине со ссылками", /середина между вами/.test(places.text) && (places.text.match(/Яндекс\.Карты/g) || []).length === 3 && places.reply_markup.inline_keyboard[0].length === 3, places.text);
+await press(U.ann, `pm:${r1.id}`);
+const more = last();
+check("«Ещё варианты» — другие места", more.text !== places.text && /Места для/.test(more.text));
+const pick = btn(more, 0, 0);
+await press(U.ann, pick);
+const vote = last();
+check("место выбрано, бот спрашивает «всем удобно?»", /Встречаемся:/.test(vote.text) && /Всем удобно/.test(vote.text), vote.text);
+await press(U.ali, `vy:${r1.id}`, mid); await press(U.tai, `vn:${r1.id}`, mid);
+const voteEdit = last("editMessageText");
+const plainVote = voteEdit.text.replace(/<tg-emoji[^>]*>|<\/tg-emoji>/g, "");
+check("голоса видны, при «неудобно» появляется «Другое место»", /👍 Алина/.test(plainVote) && /Неудобно: Тая/.test(plainVote) && JSON.stringify(voteEdit.reply_markup).includes("pm:"), voteEdit.text);
+const cardEdit = out.filter((o) => o.method === "editMessageText" && /договорились/.test(o.text ?? "")).pop();
+check("в карточку встречи добавилось место", !!cardEdit && /📍/.test(cardEdit.text), cardEdit?.text);
+
 await say(U.ali, "а можно пт?", inviteId);
 check("после выбора время не меняется", /Время уже выбрано/.test(last().text), last());
 
@@ -111,6 +164,12 @@ await press(U.ali, btn(last(), 0, 0));
 t = new Date(t.getTime() + 13 * 3600000); await bot.tick();
 const remind2 = [...out].reverse().find((o) => /Напоминаю/.test(o.text ?? ""));
 check("на 2-й неделе напоминание называет молчащих поимённо", /Аня/.test(remind2.text) && /Тая/.test(remind2.text) && !/Алина/.test(remind2.text), remind2.text);
+
+// 8b. Бот сам предлагает время через сутки, если ответили двое
+await say(U.tai, "вт после 18", r2.invite_message_id); await press(U.tai, btn(last(), 0, 0));
+t = new Date(t.getTime() + 25 * 3600000);
+const auto = await bot.tick();
+check("через сутки бот сам предлагает время, не дожидаясь всех", auto.autoSlots === 1 && /не дожидаясь остальных/.test([...out].reverse().find((o) => /Варианты для/.test(o.text ?? ""))?.text ?? ""), auto);
 
 // 9. Ошибка базы
 const bad = new Bot({ sql: Object.assign(() => { throw new Error("db down"); }, { }), tg, now: () => t, env: { webhookSecret: "s" } });
