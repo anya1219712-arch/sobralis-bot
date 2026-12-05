@@ -330,15 +330,19 @@ function matchStation(text, stations) {
   let best = null;
   let bestLen = 0;
   for (const s of stations) {
-    const words = norm2(s.name).split(" ").filter(Boolean);
-    const ok = words.every((w) => {
-      const st = stem(w);
-      return st.length <= 3 ? new RegExp(`(^|\\s)${st}(\\s|$)`).test(t) : t.includes(" " + st);
-    });
-    const len = words.join(" ").length;
-    if (ok && len > bestLen) {
-      best = s;
-      bestLen = len;
+    const inner = s.name.match(/\(([^)]+)\)/)?.[1];
+    const variants = [s.name, s.name.replace(/\s*\([^)]*\)/, ""), ...inner ? [inner] : []];
+    for (const variant of variants) {
+      const words = norm2(variant).split(" ").filter(Boolean);
+      const ok = words.length > 0 && words.every((w) => {
+        const st = stem(w);
+        return st.length <= 3 ? new RegExp(`(^|\\s)${st}(\\s|$)`).test(t) : t.includes(" " + st);
+      });
+      const len = words.join(" ").length;
+      if (ok && len > bestLen) {
+        best = s;
+        bestLen = len;
+      }
     }
   }
   return best;
