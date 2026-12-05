@@ -4,9 +4,13 @@
 // прогонять в тестах на компьютере и запускать в Supabase Edge Functions.
 
 import {
-  parseAvailability, describe, findSlots, fmtTime, mergeIntervals,
+  parseAvailability, describe, findSlots, fmtTime, mergeIntervals, mergeParsed, isAdditive, looksLikeAvailability,
   DAY_FULL, DAY_SHORT, type Parsed, type Interval, type Slot,
 } from "./parser.ts";
+import {
+  matchStation, midpoint, nearestStation, rankVenues, yandexMapsUrl, sourceDate, fetchMoscowStations,
+  FORMATS, VIBES, type Station, type Venue,
+} from "./places.ts";
 
 // deno-lint-ignore no-explicit-any
 type Sql = any;
@@ -23,6 +27,8 @@ export interface Deps {
     dashboardUrl?: string;     // ссылка на панель метрик
     remindAfterHours?: number; // через сколько часов напоминать (по умолчанию 12)
     llm?: { apiKey: string; baseUrl?: string; model?: string } | null;
+    loadStations?: () => Promise<Station[]>; // откуда брать станции метро (по умолчанию — API hh.ru)
+    autoSlotsAfterHours?: number;            // через сколько часов бот сам предложит время (по умолчанию 24)
     premiumEmoji?: boolean;    // анимированные эмодзи (нужен Premium у владельца бота)
   };
 }
@@ -167,10 +173,11 @@ export class Bot {
 
     if (chat.type === "private") {
       return this.send(chat.id,
-        `Привет! Я <b>Собрались</b> — помогаю группе договориться о встрече и сам повторяю опрос каждую неделю.\n\n` +
-        `1. Добавьте меня в групповой чат.\n2. Напишите там /new — я спрошу название и как часто встречаетесь.\n` +
-        `3. Участники отвечают на моё сообщение обычным текстом: «чт после 19, пт не могу».\n` +
-        `4. Организатор нажимает «Подобрать время» — я предложу до трёх вариантов.\n\nКоманды: /new, /status, /help`);
+        `Привет! Я <b>Собрались</b> — договариваюсь о встрече за вас и сам повторяю опрос каждую неделю.\n\n` +
+        `1. Добавьте меня в групповой чат и напишите там /new.\n` +
+        `2. Пишите в чат как обычно: «могу в чт после 19», «в пт в 5 тоже норм» — я сама замечу, переспрошу и запишу.\n` +
+        `3. Напомню тем, кто молчит, и предложу время — организатору остаётся нажать кнопку.\n` +
+        `4. Потом подберу место посередине между всеми: спрошу метро, формат и атмосферу.\n\nКоманды: /new, /status, /help`);
     }
 
     // группа
@@ -189,7 +196,8 @@ export class Bot {
     }
 
     const reply = msg.reply_to_message;
-    if (!reply || reply.from?.id !== me.id || !text) return; // в режиме приватности сюда попадают только ответы боту
+    if (!text) return;
+    if (!reply || reply.from?.id !== me.id) return this.onAmbient(chat.id, msg); // обычное сообщение в чате
 
     // ответ на подсказку (название встречи / уточнение / исправление)
     const prompt = await this.session(`p:${chat.id}:${reply.message_id}`);
@@ -205,6 +213,170 @@ export class Bot {
       roundId = r?.id ?? null;
     }
     if (roundId) return this.onAnswer(chat.id, msg, roundId);
+    // ответ на сообщение про место — это станция метро
+    const [pr] = await this.sql`select r.id from rounds r join meetings m on m.id = r.meeting_id
+      where m.chat_id = ${chat.id} and (r.place->>'msg_id')::bigint = ${reply.message_id}`;
+    if (pr) return this.onStation(chat.id, msg, pr.id, true);
+    return this.onAmbient(chat.id, msg);
+  }
+
+  /** Сообщение в общем чате без реплая: бот сам замечает станцию метро или фразу про время. */
+  // deno-lint-ignore no-explicit-any
+  async onAmbient(chatId: number, msg: any) {
+    const text: string = msg.text.trim();
+    // 1) идёт выбор места — короткое сообщение со станцией метро
+    if (text.split(/\s+/).length <= 7) {
+      const [pr] = await this.sql`select r.id from rounds r join meetings m on m.id = r.meeting_id
+        where m.chat_id = ${chatId} and m.status = 'active' and r.place->>'stage' = 'collect'
+        order by r.created_at desc limit 1`;
+      if (pr && await this.onStation(chatId, msg, pr.id, false)) return;
+    }
+    // 2) идёт опрос — фраза про время
+    const r = await this.latestRound(chatId, "collecting");
+    if (!r || !looksLikeAvailability(text)) return;
+    let parsed = parseAvailability(text, msk(r.created_at).dow, r.created_at);
+    let via = "text";
+    if (!parsed && this.env.llm && /(могу|смогу|удобно|свобод|получится|подойд|давай|буду|занят)/i.test(text)) {
+      parsed = await llmParse(text, this.env.llm, r.created_at).catch(() => null);
+      via = "llm";
+    }
+    if (!parsed) return; // обычная болтовня — молчим
+    const { m } = await this.roundCtx(r.id);
+    await this.proposeUpdate(chatId, msg, r, m, parsed, via);
+  }
+
+  /**
+   * Предлагает записать или дополнить ответ человека и ждёт «Да».
+   * Если ответ уже был, показывает, что получится после объединения.
+   */
+  // deno-lint-ignore no-explicit-any
+  async proposeUpdate(chatId: number, msg: any, r: any, m: any, parsed: Parsed, via: string) {
+    const from = msg.from; const name = nameOf(from); const text: string = msg.text.trim();
+    const [existing] = await this.sql`select * from responses where round_id = ${r.id} and user_id = ${from.id} and confirmed`;
+    const additive = isAdditive(text);
+    const merged = existing ? mergeParsed(existing.parsed, parsed, additive) : parsed;
+    const id = crypto.randomUUID();
+    await this.setSession(`pu:${id}`, { round: r.id, user: from.id, name, parsed: merged, raw: text, via, isNew: !existing });
+    await this.event("response_received", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via, ambient: true, additive } });
+    const body = existing
+      ? `${esc(name)}, ${additive ? "добавить" : "обновить"} ваш ответ для «${esc(m.title)}»: <b>${esc(describe(parsed))}</b>?\nПолучится: <b>${esc(describe(merged))}</b>`
+      : `${esc(name)}, записать ваш ответ для «${esc(m.title)}»: <b>${esc(describe(parsed))}</b>?`;
+    await this.send(chatId, body, { reply_to_message_id: msg.message_id, ...this.kb([[["✅ Да", `pu:${id}`], ["✖️ Нет", `px:${id}`]]]) });
+  }
+
+  // ---------- место встречи ----------
+
+  stationsCache: Station[] | null = null;
+  async stations(): Promise<Station[]> {
+    if (this.stationsCache) return this.stationsCache;
+    let rows: Station[] = await this.sql`select name, lat, lng from stations`;
+    if (!rows.length) {
+      rows = await (this.env.loadStations ?? (() => fetchMoscowStations()))();
+      for (const s of rows) {
+        await this.sql`insert into stations (name, lat, lng) values (${s.name}, ${s.lat}, ${s.lng}) on conflict (name) do nothing`;
+      }
+    }
+    this.stationsCache = rows;
+    return rows;
+  }
+
+  /** Сохраняет станцию метро участника. Возвращает true, если станция распознана. */
+  // deno-lint-ignore no-explicit-any
+  async onStation(chatId: number, msg: any, roundId: string, direct: boolean): Promise<boolean> {
+    const st = matchStation(msg.text, await this.stations());
+    if (!st) {
+      if (direct) await this.send(chatId, `Не нашла такую станцию 🤔 Напишите название, например: <i>Курская</i>.`, { reply_to_message_id: msg.message_id });
+      return false;
+    }
+    const { r, m } = await this.roundCtx(roundId);
+    const place = r.place ?? {};
+    place.stations = { ...(place.stations ?? {}), [msg.from.id]: { name: nameOf(msg.from), station: st.name } };
+    await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+    await this.tg("setMessageReaction", { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: "emoji", emoji: "👌" }] }).catch(() => null);
+    await this.event("station_saved", { chat: chatId, meeting: m.id, round: r.id, user: msg.from.id, test: r.is_test, props: { station: st.name } });
+    await this.renderPlacePrompt(r.id);
+    return true;
+  }
+
+  placeText(m: { title: string; organizer_name: string }, place: any) {
+    const people = Object.values(place.stations ?? {}) as { name: string; station: string }[];
+    return `📍 <b>Где встречаемся?</b> «${esc(m.title)}»\n` +
+      `Город: ${place.city === "other" ? "другой (пока подбираю места только по Москве)" : "Москва"}\n\n` +
+      `Напишите в ответ, от какого метро вам удобно ехать — например <i>Курская</i>. Я найду места посередине между всеми.\n` +
+      (people.length ? `\n🚇 ${people.map((p) => `${esc(p.name)} — ${esc(p.station)}`).join(", ")}\n` : "") +
+      `\n${esc(m.organizer_name)}, выберите формат и атмосферу и нажмите «Подобрать место».`;
+  }
+  placeKb(roundId: string, place: any) {
+    const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
+    return this.kb([
+      [[mark(place.city !== "other", "🏙 Москва"), `pc:${roundId}:msk`], [mark(place.city === "other", "Другой город"), `pc:${roundId}:other`]],
+      Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`] as [string, string]),
+      Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
+      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
+      [["🔎 Подобрать место", `pp:${roundId}`]],
+    ]);
+  }
+  async renderPlacePrompt(roundId: string) {
+    const { r, m } = await this.roundCtx(roundId);
+    if (r.place?.msg_id) await this.edit(m.chat_id, r.place.msg_id, this.placeText(m, r.place), this.placeKb(r.id, r.place));
+  }
+
+  /** После выбора времени — спрашиваем про место. Формат, атмосферу и станции берём с прошлой недели. */
+  // deno-lint-ignore no-explicit-any
+  async startPlace(r: any, m: any, cardId: number) {
+    const [prev] = await this.sql`select place from rounds where meeting_id = ${m.id} and number < ${r.number} and place is not null
+      order by number desc limit 1`;
+    const place = {
+      stage: "collect", card_id: cardId, city: prev?.place?.city ?? "msk",
+      format: prev?.place?.format ?? null, vibe: prev?.place?.vibe ?? null,
+      stations: prev?.place?.stations ?? {}, offered: [] as number[], votes: {},
+    };
+    const sent = await this.send(m.chat_id, this.placeText(m, place), this.placeKb(r.id, place));
+    (place as any).msg_id = sent.message_id;
+    await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+  }
+
+  /** Подбор мест: середина между станциями участников + формат и атмосфера. */
+  async proposePlaces(roundId: string, userId: number, more = false) {
+    const { r, m } = await this.roundCtx(roundId);
+    if (m.organizer_id !== userId) throw new UserError(`Подобрать место может организатор — ${m.organizer_name}.`);
+    const place = r.place ?? {};
+    if (place.city === "other") throw new UserError("Пока я знаю места только в Москве. Договоритесь о месте в чате, а время я уже записала 🙌");
+    const stations = await this.stations();
+    const byName = new Map(stations.map((s) => [s.name, s]));
+    const pts = Object.values(place.stations ?? {}).map((p: any) => byName.get(p.station)).filter(Boolean) as Station[];
+    const mid = midpoint(pts);
+    const venues: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'`;
+    const ranked = rankVenues(venues, stations, mid, place.format ?? undefined, place.vibe ?? undefined, more ? place.offered ?? [] : []);
+    const top = ranked.slice(0, 3);
+    if (!top.length) throw new UserError("Больше вариантов в моей базе нет 😕");
+    place.offered = [...new Set([...(more ? place.offered ?? [] : []), ...top.map((t) => t.venue.id)])];
+    place.last = top.map((t) => t.venue.id);
+    place.stage = "proposed";
+    await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+    await this.event("places_proposed", { chat: m.chat_id, meeting: m.id, round: r.id, user: userId, test: r.is_test, props: { count: top.length, people: pts.length } });
+    const center = pts.length ? nearestStation(mid, stations).name : null;
+    const lines = top.map((t, i) => {
+      const v = t.venue;
+      return `${i + 1}. <b>${esc(v.name)}</b> · м. ${esc(v.metro)}${pts.length ? ` · ~${t.km.toFixed(1).replace(".", ",")} км от середины` : ""}\n` +
+        `<i>${esc(v.description)}</i>\n` +
+        `<a href="${yandexMapsUrl(v)}">Яндекс.Карты</a> · <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a>`;
+    });
+    const header = `📍 Места для «${esc(m.title)}»` +
+      (center ? ` · середина между вами — около м. ${esc(center)}` : " · станции пока никто не прислал, ищу в центре") +
+      (place.format ? ` · ${FORMATS[place.format]}` : "") + (place.vibe ? ` · ${VIBES[place.vibe]}` : "");
+    await this.send(m.chat_id, `${header}\n\n${lines.join("\n\n")}\n\n${esc(m.organizer_name)}, выберите место:`,
+      this.kb([top.map((t, i) => [`${i + 1}. ${t.venue.name}`.slice(0, 30), `pk:${r.id}:${t.venue.id}`] as [string, string]), [["🔄 Ещё варианты", `pm:${r.id}`]]]));
+  }
+
+  // deno-lint-ignore no-explicit-any
+  placeVoteText(v: Venue, place: any) {
+    const votes = Object.values(place.votes ?? {}) as { name: string; ok: boolean }[];
+    const ok = votes.filter((x) => x.ok).map((x) => esc(x.name));
+    const no = votes.filter((x) => !x.ok).map((x) => esc(x.name));
+    return `📍 Встречаемся: <b>${esc(v.name)}</b>, м. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}\n` +
+      `<a href="${yandexMapsUrl(v)}">Открыть на Яндекс.Картах</a>\n\nВсем удобно?` +
+      (ok.length ? `\n👍 ${ok.join(", ")}` : "") + (no.length ? `\n🙅 Неудобно: ${no.join(", ")}` : "");
   }
 
   // deno-lint-ignore no-explicit-any
@@ -215,9 +387,10 @@ export class Bot {
       case "help":
         return this.send(chatId,
           `<b>Как я работаю</b>\n/new — новая встреча (название, как часто, длительность)\n` +
-          `Отвечайте на моё приглашение обычным текстом: «вт после 18», «будни вечером, пт не могу».\n` +
-          `/status — кто ответил и кого ждём\n/slots — подобрать время (для организатора)\n/stop — остановить еженедельный повтор\n` +
-          `/testmode — пометить чат как учебный (записи не попадут в реальные метрики)` +
+          `Пишите в чат обычным текстом: «вт после 18», «будни вечером, пт не могу», «могу ещё в сб утром» — я переспрошу и запишу. Можно и реплаем на приглашение.\n` +
+          `/status — кто ответил и кого ждём\n/slots — подобрать время (через сутки предложу сама)\n` +
+          `После выбора времени помогу с местом: напишите своё метро, организатор выберет формат и атмосферу.\n` +
+          `/stop — остановить еженедельный повтор\n/testmode — учебный режим (записи не попадут в реальные метрики)` +
           (this.env.dashboardUrl ? `\n/metrics — панель метрик` : ""));
       case "new":
         if (arg) return this.startWizard(chatId, from, arg.slice(0, 80));
@@ -294,7 +467,7 @@ export class Bot {
       (m.is_test ? "🧪 <i>учебная встреча</i>\n" : "") +
       `📅 <b>${esc(m.title)}</b>${m.recurrence === "weekly" ? ` · неделя ${number}` : ""}\n` +
       `Когда вам удобно с ${dayLabel(now)} по ${dayLabel(end)}? Встреча займёт ${fmtDur(m.duration_min)}.\n\n` +
-      `<b>Ответьте на это сообщение</b> обычным текстом, например:\n<i>чт после 19, пт не могу</i>` +
+      `<b>Напишите в чат обычным текстом</b>, когда вам удобно, например:\n<i>чт после 19, пт не могу</i>\nЯ переспрошу и запишу. Дополнить потом тоже можно: «могу ещё в сб утром».` +
       (number > 1 ? `\nЕсли всё как на прошлой неделе — ответьте «как обычно».` : "") +
       `\n\nИли нажмите кнопку ниже.`;
     try {
@@ -343,13 +516,14 @@ export class Bot {
         order by rr.number desc limit 1`;
       if (prev) { parsed = prev.parsed; via = "repeat"; }
     }
-    if (!parsed) parsed = parseAvailability(text, msk(r.created_at).dow);
+    if (!parsed) parsed = parseAvailability(text, msk(r.created_at).dow, r.created_at);
     if (!parsed && this.env.llm) {
-      parsed = await llmParse(text, this.env.llm).catch(() => null);
+      parsed = await llmParse(text, this.env.llm, r.created_at).catch(() => null);
       if (parsed) via = "llm";
     }
 
     const [existing] = await this.sql`select * from responses where round_id = ${r.id} and user_id = ${from.id}`;
+    if (parsed && existing?.confirmed && via !== "repeat") return this.proposeUpdate(chatId, msg, r, m, parsed, via);
 
     if (!parsed) {
       if (existing) await this.sql`update responses set attempts = attempts + 1, updated_at = ${this.now()} where id = ${existing.id}`;
@@ -494,6 +668,76 @@ export class Bot {
         await this.answer(cb.id, "Готово!");
         return this.postCard(upd, m);
       }
+      case "pu": { // подтвердить дополнение/обновление ответа
+        const s = await this.session(`pu:${a}`);
+        if (!s) return this.answer(cb.id, "Уже обработано 👍");
+        if (s.user !== from.id) return this.answer(cb.id, "Это ответ другого участника 🙂", true);
+        const { r, m } = await this.roundCtx(s.round);
+        if (r.status !== "collecting") return this.answer(cb.id, "Время уже выбрано, опрос закрыт", true);
+        await this.sql`insert into responses (round_id, user_id, user_name, raw_text, parsed, via, confirmed, is_test, created_at, updated_at)
+          values (${r.id}, ${from.id}, ${s.name}, ${s.raw}, ${this.sql.json(s.parsed)}, ${s.via}, true, ${r.is_test}, ${this.now()}, ${this.now()})
+          on conflict (round_id, user_id) do update set parsed = excluded.parsed, raw_text = excluded.raw_text,
+            confirmed = true, user_name = excluded.user_name, updated_at = excluded.updated_at`;
+        await this.dropSession(`pu:${a}`);
+        await this.event("parse_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via: s.via, ambient: true } });
+        await this.edit(chatId, msgId, `✅ ${esc(s.name)}: ${esc(describe(s.parsed))} — сохранено.`);
+        await this.answer(cb.id, "Сохранено");
+        return this.checkAllAnswered(r, m);
+      }
+      case "px": {
+        const s = await this.session(`pu:${a}`);
+        if (s && s.user !== from.id) return this.answer(cb.id, "Это ответ другого участника 🙂", true);
+        await this.dropSession(`pu:${a}`);
+        if (s) await this.event("parse_rejected", { chat: chatId, round: s.round, user: from.id });
+        await this.edit(chatId, msgId, "Хорошо, не записываю 👌");
+        return this.answer(cb.id);
+      }
+      case "pc": case "pf": case "pv": { // город / формат / атмосфера
+        const { r, m } = await this.roundCtx(a);
+        if (m.organizer_id !== from.id) return this.answer(cb.id, "Это выбирает организатор, а вы напишите своё метро 🙂", true);
+        const place = r.place ?? {};
+        if (kind === "pc") place.city = b;
+        if (kind === "pf") place.format = place.format === b ? null : b;
+        if (kind === "pv") place.vibe = place.vibe === b ? null : b;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.renderPlacePrompt(r.id);
+        return this.answer(cb.id);
+      }
+      case "pp": case "pm":
+        await this.answer(cb.id);
+        return this.proposePlaces(a, from.id, kind === "pm");
+      case "pk": { // организатор выбрал место
+        const { r, m } = await this.roundCtx(a);
+        if (m.organizer_id !== from.id) return this.answer(cb.id, "Выбрать место может организатор", true);
+        const [v] = await this.sql`select * from venues where id = ${Number(b)}`;
+        if (!v) return this.answer(cb.id, "Место не найдено", true);
+        const place = r.place ?? {};
+        place.chosen = v.id; place.stage = "chosen"; place.votes = {};
+        const sent = await this.send(m.chat_id, this.placeVoteText(v, place), this.kb([[["👍 Удобно", `vy:${r.id}`], ["🙅 Неудобно", `vn:${r.id}`]]]));
+        place.vote_msg = sent.message_id;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.event("place_confirmed", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { venue: v.name } });
+        if (place.card_id) {
+          const slot: Slot = r.confirmed_slot;
+          await this.edit(m.chat_id, place.card_id, this.cardText(r, m, slot, await this.cardPeople(r, slot)) + `\n📍 ${esc(v.name)}, м. ${esc(v.metro)}`);
+        }
+        await this.edit(chatId, msgId, `Организатор выбрал место: <b>${esc(v.name)}</b>`);
+        return this.answer(cb.id, "Готово!");
+      }
+      case "vy": case "vn": { // удобно / неудобно
+        const { r, m } = await this.roundCtx(a);
+        const place = r.place ?? {};
+        if (!place.chosen) return this.answer(cb.id);
+        place.votes = { ...(place.votes ?? {}), [from.id]: { name: nameOf(from), ok: kind === "vy" } };
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        const [v] = await this.sql`select * from venues where id = ${place.chosen}`;
+        const anyNo = Object.values(place.votes).some((x: any) => !x.ok);
+        const rows: [string, string][][] = [[["👍 Удобно", `vy:${r.id}`], ["🙅 Неудобно", `vn:${r.id}`]]];
+        if (anyNo) rows.push([["🔄 Другое место (организатор)", `pm:${r.id}`]]);
+        await this.edit(chatId, msgId, this.placeVoteText(v, place), this.kb(rows));
+        await this.event(kind === "vy" ? "place_vote_ok" : "place_vote_no", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test });
+        return this.answer(cb.id, kind === "vy" ? "Отлично!" : "Записала — организатор может выбрать другое место");
+      }
       case "x":
         await this.answer(cb.id);
         return this.stopMeeting(a, from.id, chatId);
@@ -561,7 +805,7 @@ export class Bot {
     }
   }
 
-  async proposeSlots(roundId: string, userId: number) {
+  async proposeSlots(roundId: string, userId: number, auto = false) {
     const { r, m } = await this.roundCtx(roundId);
     if (m.organizer_id !== userId) throw new UserError(`Подобрать время может организатор — ${m.organizer_name}.`);
     if (r.status !== "collecting") throw new UserError("Время по этому опросу уже выбрано.");
@@ -582,23 +826,32 @@ export class Bot {
       const who = s.who.length === s.total ? "подходит всем" : `могут ${s.who.length} из ${s.total}: ${s.who.map((id) => esc(nameById.get(id))).join(", ")}`;
       return `${i + 1}. <b>${slotText(r.created_at, s)}</b> — ${who}`;
     });
-    await this.send(m.chat_id, `⏱ Варианты для «${esc(m.title)}» (ответили ${rows.length}):\n\n${lines.join("\n")}\n\n${esc(m.organizer_name)}, выберите один:`,
+    const intro = auto ? `Ответили уже ${rows.length} — предлагаю время, не дожидаясь остальных 🙌\n` : "";
+    await this.send(m.chat_id, `${intro}⏱ Варианты для «${esc(m.title)}» (ответили ${rows.length}):\n\n${lines.join("\n")}\n\n${mention(m.organizer_id, m.organizer_name)}, выберите один — или подождите остальных и нажмите /slots позже.`,
       this.kb([slots.map((s, i) => [`${i + 1}. ${DAY_SHORT[s.dow]} ${fmtTime(s.start)}`, `c:${r.id}:${i}`] as [string, string])]));
   }
 
   // deno-lint-ignore no-explicit-any
+  async cardPeople(r: any, slot: Slot) {
+    const rows = await this.sql`select user_id, user_name from responses where round_id = ${r.id} and confirmed`;
+    return {
+      going: rows.filter((x: { user_id: number }) => slot.who.includes(x.user_id)).map((x: { user_name: string }) => x.user_name),
+      notGoing: rows.filter((x: { user_id: number }) => !slot.who.includes(x.user_id)).map((x: { user_name: string }) => x.user_name),
+    };
+  }
+  // deno-lint-ignore no-explicit-any
+  cardText(r: any, m: any, slot: Slot, p: { going: string[]; notGoing: string[] }) {
+    return `🎉 <b>${esc(m.title)}</b> — договорились!\n🗓 ${slotText(r.created_at, slot, true)}\n` +
+      `👥 Идут: ${p.going.map(esc).join(", ") || "—"}` +
+      (p.notGoing.length ? `\n🙅 Не смогут: ${p.notGoing.map(esc).join(", ")}` : "") +
+      (m.recurrence === "weekly" && r.next_round_at ? `\n🔁 Новый опрос пришлю ${dayLabel(r.next_round_at)} сам.` : "");
+  }
+  // deno-lint-ignore no-explicit-any
   async postCard(r: any, m: any) {
     const slot: Slot = r.confirmed_slot;
-    const rows = await this.sql`select user_id, user_name from responses where round_id = ${r.id} and confirmed`;
-    const going = rows.filter((x: { user_id: number }) => slot.who.includes(x.user_id));
-    const notGoing = rows.filter((x: { user_id: number }) => !slot.who.includes(x.user_id));
-    const text =
-      `🎉 <b>${esc(m.title)}</b> — договорились!\n🗓 ${slotText(r.created_at, slot, true)}\n` +
-      `👥 Идут: ${going.map((g: { user_name: string }) => esc(g.user_name)).join(", ") || "—"}` +
-      (notGoing.length ? `\n🙅 Не смогут: ${notGoing.map((g: { user_name: string }) => esc(g.user_name)).join(", ")}` : "") +
-      (m.recurrence === "weekly" && r.next_round_at ? `\n\n🔁 Новый опрос пришлю ${dayLabel(r.next_round_at)} сам.` : "");
-    const sent = await this.send(m.chat_id, text);
+    const sent = await this.send(m.chat_id, this.cardText(r, m, slot, await this.cardPeople(r, slot)));
     await this.tg("pinChatMessage", { chat_id: m.chat_id, message_id: sent.message_id, disable_notification: true }).catch(() => null);
+    await this.startPlace(r, m, sent.message_id);
   }
 
   async stopMeeting(meetingId: string, userId: number, chatId: number) {
@@ -616,7 +869,7 @@ export class Bot {
 
   async tick() {
     const now = this.now();
-    const done = { reminders: 0, rounds: 0 };
+    const done: Record<string, number> = { reminders: 0, rounds: 0 };
 
     // 1) напоминания молчащим
     const due = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
@@ -636,7 +889,21 @@ export class Bot {
       done.reminders++;
     }
 
-    // 2) новая неделя для повторяющихся встреч
+    // 2) бот сам предлагает время, если ответили хотя бы двое, а организатор ещё не подбирал
+    const autoH = this.env.autoSlotsAfterHours ?? 24;
+    const stale = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+      where r.status = 'collecting' and m.status = 'active' and r.proposed_slots is null`;
+    for (const r of stale) {
+      const hours = r.is_test ? 0.15 : autoH;
+      if (now.getTime() - new Date(r.created_at).getTime() < hours * 3600000) continue;
+      const [{ n }] = await this.sql`select count(*)::int as n from responses where round_id = ${r.id} and confirmed`;
+      if (n < 2) continue;
+      const [m] = await this.sql`select * from meetings where id = ${r.meeting_id}`;
+      await this.proposeSlots(r.id, m.organizer_id, true).catch(() => null);
+      done.autoSlots = (done.autoSlots ?? 0) + 1;
+    }
+
+    // 3) новая неделя для повторяющихся встреч
     const repeat = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
       where m.status = 'active' and m.recurrence = 'weekly' and r.next_round_at <= ${now}
         and not exists (select 1 from rounds r2 where r2.meeting_id = r.meeting_id and r2.number = r.number + 1)`;
@@ -661,7 +928,8 @@ function sameDay(a: Date, b: Date) { const x = msk(a), y = msk(b); return x.y ==
 
 // ---------- запасной разбор нейросетью (если задан ключ) ----------
 
-async function llmParse(text: string, llm: { apiKey: string; baseUrl?: string; model?: string }): Promise<Parsed | null> {
+async function llmParse(text: string, llm: { apiKey: string; baseUrl?: string; model?: string }, start?: Date): Promise<Parsed | null> {
+  const ctx = start ? (() => { const x = msk(start); return `Опрос начат: ${DAY_FULL[x.dow]}, ${x.d} ${MONTHS_FULL[x.m]}; окно — 7 дней с этой даты. Время московское.`; })() : "";
   const res = await fetch(`${llm.baseUrl ?? "https://api.groq.com/openai/v1"}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${llm.apiKey}` },
@@ -672,7 +940,7 @@ async function llmParse(text: string, llm: { apiKey: string; baseUrl?: string; m
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: 'Извлеки из сообщения, в какие дни недели и часы человеку удобно встретиться. Дни: 1=пн … 7=вс. Ответ строго JSON: {"days":{"4":[["19:00","23:00"]],"5":[]},"none":false}. Пустой список — день не подходит. "none":true — не сможет всю неделю. Если в тексте нет дней и времени — {"unknown":true}.' },
-        { role: "user", content: text },
+        { role: "user", content: (ctx ? ctx + "\nСообщение: " : "") + text },
       ],
     }),
   });

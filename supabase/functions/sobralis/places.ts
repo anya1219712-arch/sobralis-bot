@@ -1,0 +1,92 @@
+// Подбор места встречи: станции метро, «середина» между участниками, ранжирование мест.
+
+export interface Station { name: string; lat: number; lng: number }
+export interface Venue {
+  id: number; name: string; address: string | null; metro: string;
+  formats: string[]; vibes: string[]; description: string;
+  source_title: string; source_url: string; source_date: string | Date;
+}
+
+export const FORMATS: Record<string, string> = { work: "💼 Рабочая", friends: "🥂 Дружеская", party: "🎉 Тусовка" };
+export const VIBES: Record<string, string> = { quiet: "🤫 Тихо", cozy: "🛋 Уютно", trendy: "✨ Модно, новое", loud: "🔊 Шумно, весело" };
+
+const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е").replace(/[«»"'.,!?()]/g, " ").replace(/-/g, " ").replace(/\s+/g, " ").trim();
+/** Основа слова: «Курская» → «курск», чтобы ловить «от Курской», «на Курскую» */
+const stem = (w: string) => (w.length <= 4 ? w : w.slice(0, Math.max(4, w.length - 2)));
+
+/** Ищет в сообщении название станции. Возвращает самое длинное совпадение. */
+export function matchStation(text: string, stations: Station[]): Station | null {
+  const t = " " + norm(text) + " ";
+  let best: Station | null = null; let bestLen = 0;
+  for (const s of stations) {
+    const words = norm(s.name).split(" ").filter(Boolean);
+    const ok = words.every((w) => {
+      const st = stem(w);
+      return st.length <= 3 ? new RegExp(`(^|\\s)${st}(\\s|$)`).test(t) : t.includes(" " + st);
+    });
+    const len = words.join(" ").length;
+    if (ok && len > bestLen) { best = s; bestLen = len; }
+  }
+  return best;
+}
+
+export function distanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+export function midpoint(points: { lat: number; lng: number }[]) {
+  if (!points.length) return { lat: 55.7558, lng: 37.6173 }; // центр Москвы
+  return { lat: points.reduce((s, p) => s + p.lat, 0) / points.length, lng: points.reduce((s, p) => s + p.lng, 0) / points.length };
+}
+
+export function nearestStation(p: { lat: number; lng: number }, stations: Station[]) {
+  let best = stations[0], d = Infinity;
+  for (const s of stations) { const x = distanceKm(p, s); if (x < d) { d = x; best = s; } }
+  return best;
+}
+
+export interface Ranked { venue: Venue; km: number; score: number; fits: boolean }
+
+/**
+ * Ранжирует места: ближе к середине — лучше; несовпадение формата — штраф 4 км,
+ * несовпадение атмосферы — 2 км. Так сначала идут подходящие места поблизости.
+ */
+export function rankVenues(venues: Venue[], stations: Station[], mid: { lat: number; lng: number },
+  format?: string, vibe?: string, exclude: number[] = []): Ranked[] {
+  const byName = new Map(stations.map((s) => [norm(s.name), s]));
+  const out: Ranked[] = [];
+  for (const v of venues) {
+    if (exclude.includes(v.id)) continue;
+    const st = byName.get(norm(v.metro));
+    if (!st) continue;
+    const km = distanceKm(mid, st);
+    const fFit = !format || v.formats.includes(format);
+    const vFit = !vibe || v.vibes.includes(vibe);
+    out.push({ venue: v, km, score: km + (fFit ? 0 : 4) + (vFit ? 0 : 2), fits: fFit && vFit });
+  }
+  return out.sort((a, b) => a.score - b.score);
+}
+
+export function yandexMapsUrl(v: Venue, city = "Москва") {
+  return `https://yandex.ru/maps/?text=${encodeURIComponent(`${v.name} ${v.address ?? ""} ${city}`.trim())}`;
+}
+
+const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+export function sourceDate(d: string | Date) {
+  const x = typeof d === "string" ? new Date(d) : d;
+  return `${MON[x.getUTCMonth()]} ${x.getUTCFullYear()}`;
+}
+
+/** Загрузка станций Москвы из открытого API hh.ru */
+export async function fetchMoscowStations(fetcher: typeof fetch = fetch): Promise<Station[]> {
+  const res = await fetcher("https://api.hh.ru/metro/1", { headers: { "User-Agent": "sobralis-bot/1.0" } });
+  const j = await res.json();
+  const seen = new Map<string, Station>();
+  for (const line of j.lines ?? []) for (const s of line.stations ?? []) {
+    if (!seen.has(s.name)) seen.set(s.name, { name: s.name, lat: Number(s.lat), lng: Number(s.lng) });
+  }
+  return [...seen.values()];
+}

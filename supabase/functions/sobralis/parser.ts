@@ -35,7 +35,7 @@ function fmt(m: number) {
   return `${h}:${mm.toString().padStart(2, "0")}`;
 }
 
-/** Нормализация: нижний регистр, ё→е, тире и «до» между числами. */
+/** Нормализация: нижний регистр, ё→е, тире. */
 function norm(s: string) {
   return s
     .toLowerCase()
@@ -43,6 +43,53 @@ function norm(s: string) {
     .replace(/[–—−]/g, "-")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// Числа словами: «в шесть», «после семи», «с десяти до двенадцати»
+const NUM_WORDS: [string, number][] = [
+  ["одиннадцат[ьи]", 11], ["двенадцат[ьи]", 12], ["десят[ьи]", 10], ["девят[ьи]", 9], ["восьм[иь]|восемь", 8],
+  ["сем[ьи]", 7], ["шест[ьи]", 6], ["пят[ьи]", 5], ["четыр[еех]+|четырех", 4], ["тр[иех]+|трех", 3], ["дв[ау]х?|двух", 2],
+  ["одного|час(?= дня| ночи)", 1], ["полдень|полудня", 12],
+];
+// «полвосьмого», «в половине восьмого» → 7:30
+const ORD_GEN: [string, number][] = [
+  ["первого", 1], ["второго", 2], ["третьего", 3], ["четвертого", 4], ["пятого", 5], ["шестого", 6],
+  ["седьмого", 7], ["восьмого", 8], ["девятого", 9], ["десятого", 10], ["одиннадцатого", 11], ["двенадцатого", 12],
+];
+const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const DOW_TOKEN = ["", "пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+
+function dowOfDate(day: number, month: number, start?: Date) {
+  const base = start ? new Date(start.getTime() + 3 * 3600000) : new Date();
+  let year = base.getUTCFullYear();
+  // если месяц уже прошёл — значит следующий год
+  if (month < base.getUTCMonth() - 1) year++;
+  const d = new Date(Date.UTC(year, month, day));
+  const w = d.getUTCDay();
+  return w === 0 ? 7 : w;
+}
+
+/** Переводит живые формулировки в форму, понятную правилам. */
+export function preprocess(s: string, start?: Date) {
+  let t = norm(s);
+  for (const [w, n] of ORD_GEN) {
+    t = t.replace(new RegExp(`(?:в )?(?:пол|половин[еау] )${w}`, "g"), `в ${n - 1 === 0 ? 12 : n - 1}:30`);
+  }
+  // даты: «12 декабря», «12-го декабря», «12.12»
+  t = t.replace(/(\d{1,2})(?:-?го)? (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)/g,
+    (_m, d, mon) => DOW_TOKEN[dowOfDate(+d, MONTHS_GEN.indexOf(mon), start)]);
+  const startMonth = start ? new Date(start.getTime() + 3 * 3600000).getUTCMonth() + 1 : new Date().getUTCMonth() + 1;
+  t = t.replace(/(?<![\d:.])(\d{1,2})\.(\d{1,2})(?![\d:.])/g, (m, d, mon) => {
+    const mm = +mon;
+    if (mm >= 1 && mm <= 12 && (mm === startMonth || mm === (startMonth % 12) + 1) && +d >= 1 && +d <= 31) return DOW_TOKEN[dowOfDate(+d, mm - 1, start)];
+    return m;
+  });
+  for (const [w, n] of NUM_WORDS) {
+    t = t.replace(new RegExp(`(?<![а-я])(?:${w})(?![а-я])`, "g"), String(n));
+  }
+  t = t.replace(/(\d{1,2}) час(?:а|ов)?/g, "$1"); // «в 7 часов» → «в 7»
+  t = t.replace(/часов (?:в|к|около) (\d)/g, "в $1");   // «часов в 7»
+  return t;
 }
 
 function hourFix(h: number, ctx: string, isEnd = false) {
@@ -94,12 +141,16 @@ export function parseTime(clause: string): Interval | null {
     const a = toMin(m[1], m[2], m[3] || "");
     if (a != null) return [a, a + 180];
   }
+  if (/после обеда/.test(clause)) return [14 * 60, 18 * 60];
+  if (/до обеда/.test(clause)) return [DAY_START, 13 * 60];
+  if (/ближе к вечеру|под вечер/.test(clause)) return [17 * 60, DAY_END];
+  if (/поздно вечером|поздн/.test(clause)) return [20 * 60, DAY_END];
   if (/утр/.test(clause)) return [9 * 60, 12 * 60];
   if (/обед/.test(clause)) return [12 * 60, 15 * 60];
   if (/(днем|днём|днeм|день\b|в течение дня)/.test(clause) && !/любой день|каждый день|весь день/.test(clause)) return [12 * 60, 18 * 60];
   if (/после работы/.test(clause)) return [19 * 60, DAY_END];
   if (/вечер/.test(clause)) return [18 * 60, DAY_END];
-  if (/весь день|целый день|в любое время|когда угодно/.test(clause)) return [DAY_START, DAY_END];
+  if (/весь день|целый день|в любое время|любое время|когда угодно|без разницы|все равно|подстроюсь/.test(clause)) return [DAY_START, DAY_END];
   return null;
 }
 
@@ -129,7 +180,7 @@ export function parseDays(clause: string, roundStartDow?: number): number[] {
     else if (/завтра/.test(clause)) found.push((roundStartDow % 7) + 1);
     if (/сегодня/.test(clause)) found.push(roundStartDow);
   }
-  if (/(любой|каждый|всю неделю|все дни|в любой|ежедневно|когда угодно)/.test(clause)) found.push(1, 2, 3, 4, 5, 6, 7);
+  if (/(любой|каждый|всю неделю|все дни|в любой|ежедневно|когда угодно|без разницы|все равно|любое время|когда удобно|мне норм|подстроюсь)/.test(clause)) found.push(1, 2, 3, 4, 5, 6, 7);
   return [...new Set(found)].sort();
 }
 
@@ -137,8 +188,8 @@ export function parseDays(clause: string, roundStartDow?: number): number[] {
  * Главная функция. roundStartDow — день недели начала раунда (для «завтра»).
  * Возвращает null, если не удалось понять ни дня, ни времени.
  */
-export function parseAvailability(text: string, roundStartDow?: number): Parsed | null {
-  const s = norm(text);
+export function parseAvailability(text: string, roundStartDow?: number, roundStart?: Date): Parsed | null {
+  const s = preprocess(text, roundStart);
   if (!s) return null;
   if (/^(не\s*смогу|не\s*могу|пас|без меня|не получится)\.?!?$/.test(s) ||
       /(на этой неделе|всю неделю|эту неделю)\s*(не\s*мог|не\s*смог|занят|никак|пас)/.test(s) ||
@@ -156,9 +207,12 @@ export function parseAvailability(text: string, roundStartDow?: number): Parsed 
   let pending: number[] = []; // «пн, вт до 15» — дни без времени ждут время из следующего куска
   let anyTimeWithoutDay: Interval | null = null;
 
+  let lastTime: Interval | null = null;
   for (const c of clauses) {
     const ds = parseDays(c, roundStartDow);
-    const t = parseTime(c);
+    let t = parseTime(c);
+    if (!t && /(тоже|так же|также|аналогично)/.test(c) && lastTime) t = lastTime; // «пятница тоже»
+    if (t) lastTime = t;
     const neg = NEG.test(c);
     const target = ds.length ? ds : lastDays;
     if (ds.length) lastDays = ds;
@@ -290,4 +344,36 @@ export function findSlots(people: Person[], duration: number, allowedDows: numbe
     if (!out.includes(c)) out.push(c);
   }
   return out.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow));
+}
+
+// ---------- дополнение ответа ----------
+
+/** «ещё», «также», «тоже», «плюс» — человек дополняет, а не заменяет прошлый ответ */
+export function isAdditive(text: string) {
+  return /(^|[^а-яё])(ещ[её]|также|тоже|плюс|дополнительно|кроме того|а вот)([^а-яё]|$)/i.test(text);
+}
+
+/**
+ * Объединяет прошлый ответ с новым. Дни из нового ответа заменяют старые
+ * (или добавляются к ним, если человек пишет «ещё»); остальные дни остаются.
+ */
+export function mergeParsed(old: Parsed | null, neu: Parsed, additive: boolean): Parsed {
+  if (!old || old.noneThisWeek || neu.noneThisWeek) return neu;
+  const days: Availability = {};
+  for (const [d, iv] of Object.entries(old.days)) days[+d] = iv.map((x) => [x[0], x[1]] as Interval);
+  for (const [d, iv] of Object.entries(neu.days)) {
+    const k = +d;
+    if (additive && iv.length && days[k]?.length) days[k] = mergeIntervals([...days[k], ...iv]);
+    else days[k] = iv.map((x) => [x[0], x[1]] as Interval);
+  }
+  return { days };
+}
+
+/** Похоже ли сообщение из общего чата на ответ про время (а не на обычную болтовню) */
+export function looksLikeAvailability(text: string) {
+  const t = text.toLowerCase().replace(/ё/g, "е");
+  if (t.length > 300 || t.startsWith("/")) return false;
+  const cue = /(могу|смогу|не могу|удобно|свобод|получится|подходит|подойд|давайте|давай|буду|занят|норм|вариант|можно|я за|не выйдет|не успеваю|успею|освобожусь|в любое|без разницы)/.test(t);
+  const words = t.split(/\s+/).filter(Boolean).length;
+  return cue || words <= 6;
 }
