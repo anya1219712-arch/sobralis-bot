@@ -930,16 +930,16 @@ function sameDay(a: Date, b: Date) { const x = msk(a), y = msk(b); return x.y ==
 
 async function llmParse(text: string, llm: { apiKey: string; baseUrl?: string; model?: string }, start?: Date): Promise<Parsed | null> {
   const ctx = start ? (() => { const x = msk(start); return `Опрос начат: ${DAY_FULL[x.dow]}, ${x.d} ${MONTHS_FULL[x.m]}; окно — 7 дней с этой даты. Время московское.`; })() : "";
-  const res = await fetch(`${llm.baseUrl ?? "https://api.groq.com/openai/v1"}/chat/completions`, {
+  const res = await fetch(`${llm.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta/openai"}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${llm.apiKey}` },
     signal: AbortSignal.timeout(8000),
     body: JSON.stringify({
-      model: llm.model ?? "llama-3.3-70b-versatile",
+      model: llm.model ?? "gemini-3.5-flash-lite",
       temperature: 0,
       response_format: { type: "json_object" },
       messages: [
-        { role: "system", content: 'Извлеки из сообщения, в какие дни недели и часы человеку удобно встретиться. Дни: 1=пн … 7=вс. Ответ строго JSON: {"days":{"4":[["19:00","23:00"]],"5":[]},"none":false}. Пустой список — день не подходит. "none":true — не сможет всю неделю. Если в тексте нет дней и времени — {"unknown":true}.' },
+        { role: "system", content: 'Ты помогаешь боту понять, когда человеку удобно встретиться. Извлеки дни недели (1=пн … 7=вс) и часы. Включай ТОЛЬКО дни, о которых человек сказал явно; «завтра», «в эти выходные», даты переводи в дни недели по дате начала опроса. Пустой список у дня — человек сказал, что в этот день не может. Если время не указано — ["09:00","23:00"]. Ответ строго JSON без пояснений: {"days":{"4":[["19:00","23:00"]]},"none":false}. "none":true — не сможет всю неделю. Если в сообщении нет информации о времени встречи — {"unknown":true}.' },
         { role: "user", content: (ctx ? ctx + "\nСообщение: " : "") + text },
       ],
     }),
@@ -953,7 +953,7 @@ async function llmParse(text: string, llm: { apiKey: string; baseUrl?: string; m
   const days: Record<number, Interval[]> = {};
   for (const [d, ivs] of Object.entries(out.days ?? {})) {
     const n = Number(d); if (!(n >= 1 && n <= 7)) continue;
-    days[n] = (ivs as string[][]).map(([a, b]) => [toM(a), toM(b)] as Interval).filter(([a, b]) => b > a);
+    days[n] = (ivs as string[][]).map(([a, b]) => [toM(a), Math.min(toM(b) >= 23 * 60 + 30 ? 24 * 60 : toM(b), 24 * 60)] as Interval).filter(([a, b]) => b > a);
   }
   return Object.keys(days).length ? { days } : null;
 }
