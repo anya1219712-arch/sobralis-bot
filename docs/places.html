@@ -149,6 +149,11 @@
     if (kind === "top") list.sort((a, b) => b.rating - a.rating || b.rating_n - a.rating_n);
     else if (mid) list.sort((a, b) => (a._km ?? 99) - (b._km ?? 99));
     else list.sort((a, b) => (b.rating_n - a.rating_n) || ((b.ya_rating ?? 0) * Math.log10(10 + (b.ya_reviews ?? 0)) - (a.ya_rating ?? 0) * Math.log10(10 + (a.ya_reviews ?? 0))));
+    { // по одному заведению каждой сети в начале выдачи — остальные филиалы ниже
+      const seen = new Set(), first = [], rest = [];
+      for (const v of list) { const k = v.name.toLowerCase().replace(/[^а-яёa-z0-9]/g, ""); (seen.has(k) ? rest : first).push(v); seen.add(k); }
+      list = first.concat(rest);
+    }
     document.getElementById("count").textContent = `${list.length.toLocaleString("ru")} ${plural(list.length, "место", "места", "мест")}${mid ? " · ближе к центру — выше" : ""}`;
     document.getElementById("grid").innerHTML = list.length ? list.slice(0, shown).map((v) => {
       const maps = v.maps_url || "https://yandex.ru/maps/?text=" + encodeURIComponent(`${v.name} ${v.address ?? ""} Москва`);
