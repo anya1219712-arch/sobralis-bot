@@ -182,6 +182,7 @@ function parseAvailability(text, roundStartDow, roundStart) {
   let pending = [];
   let anyTimeWithoutDay = null;
   let lastTime = null;
+  let minus;
   for (const c of clauses) {
     const ds = parseDays(c, roundStartDow);
     let t = parseTime(c);
@@ -195,9 +196,10 @@ function parseAvailability(text, roundStartDow, roundStart) {
       continue;
     }
     if (neg && t && target.length) {
+      minus = minus ?? {};
       for (const d of target) {
-        if (t[0] <= DAY_START) days[d] = [[t[1], DAY_END]];
-        else days[d] = [[DAY_START, t[0]]];
+        minus[d] = [...minus[d] ?? [], t];
+        days[d] = subtractIntervals(days[d]?.length ? days[d] : [[DAY_START, DAY_END]], [t]);
       }
       continue;
     }
@@ -238,7 +240,7 @@ function parseAvailability(text, roundStartDow, roundStart) {
   }
   for (const d of Object.keys(days)) days[+d] = mergeIntervals(days[+d]);
   if (!Object.keys(days).length) return null;
-  return { days };
+  return minus ? { days, minus } : { days };
 }
 function mergeIntervals(list) {
   const a = [...list].sort((x, y) => x[0] - y[0]);
@@ -250,24 +252,18 @@ function mergeIntervals(list) {
   }
   return out;
 }
-function describe(p) {
-  if (p.noneThisWeek) return "\u043D\u0430 \u044D\u0442\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435 \u043D\u0435 \u0441\u043C\u043E\u0436\u0435\u0442\u0435";
-  const keys = Object.keys(p.days).map(Number).sort();
-  const can = keys.filter((d) => p.days[d].length);
-  const cannot = keys.filter((d) => !p.days[d].length);
-  const parts = [];
-  const ivText = (ivs) => ivs.map(([a, b]) => a === DAY_START && b === DAY_END ? "\u0432\u0435\u0441\u044C \u0434\u0435\u043D\u044C" : b >= DAY_END ? `\u0441 ${fmt(a)}` : a <= DAY_START ? `\u0434\u043E ${fmt(b)}` : `${fmt(a)}\u2013${fmt(b)}`).join(", ");
-  const groups = /* @__PURE__ */ new Map();
-  for (const d of can) {
-    const k = ivText(p.days[d]);
-    groups.set(k, [...groups.get(k) || [], d]);
+function subtractIntervals(base, cut) {
+  let out = base.map((x) => [x[0], x[1]]);
+  for (const [a, b] of cut) {
+    out = out.flatMap(([x, y]) => {
+      if (b <= x || a >= y) return [[x, y]];
+      const parts = [];
+      if (a > x) parts.push([x, a]);
+      if (b < y) parts.push([b, y]);
+      return parts;
+    });
   }
-  for (const [k, ds] of groups) {
-    const dname = ds.length === 7 ? "\u041B\u044E\u0431\u043E\u0439 \u0434\u0435\u043D\u044C" : ds.length === 5 && ds.join() === "1,2,3,4,5" ? "\u0411\u0443\u0434\u043D\u0438" : ds.map((d) => DAY_SHORT[d]).join(", ");
-    parts.push(`${dname} \u2014 ${k}`);
-  }
-  if (cannot.length) parts.push(`${cannot.map((d) => DAY_SHORT[d]).join(", ")} \u2014 \u043D\u0435 \u043C\u043E\u0436\u0435\u0442\u0435`);
-  return parts.join("; ");
+  return out.filter(([x, y]) => y - x >= 30);
 }
 function fmtTime(m) {
   return fmt(m);
@@ -307,17 +303,11 @@ function mergeParsed(old, neu, additive) {
   for (const [d, iv] of Object.entries(old.days)) days[+d] = iv.map((x) => [x[0], x[1]]);
   for (const [d, iv] of Object.entries(neu.days)) {
     const k = +d;
-    if (additive && iv.length && days[k]?.length) days[k] = mergeIntervals([...days[k], ...iv]);
+    if (neu.minus?.[k] && days[k]?.length) days[k] = subtractIntervals(days[k], neu.minus[k]);
+    else if (additive && iv.length && days[k]?.length) days[k] = mergeIntervals([...days[k], ...iv]);
     else days[k] = iv.map((x) => [x[0], x[1]]);
   }
   return { days };
-}
-function looksLikeAvailability(text) {
-  const t = text.toLowerCase().replace(/ё/g, "\u0435");
-  if (t.length > 300 || t.startsWith("/")) return false;
-  const cue = /(могу|смогу|не могу|удобно|свобод|получится|подходит|подойд|давайте|давай|буду|занят|норм|вариант|можно|я за|не выйдет|не успеваю|успею|освобожусь|в любое|без разницы)/.test(t);
-  const words = t.split(/\s+/).filter(Boolean).length;
-  return cue || words <= 6;
 }
 
 // supabase/functions/sobralis/places.ts
@@ -420,10 +410,6 @@ function msk(d) {
 function addDays(d, n) {
   return new Date(d.getTime() + n * 864e5);
 }
-function dayLabel(d) {
-  const x = msk(d);
-  return `${x.d} ${MONTHS[x.m]}`;
-}
 function windowDows(start) {
   const s = msk(start).dow;
   return Array.from({ length: 7 }, (_, i) => (s - 1 + i) % 7 + 1);
@@ -508,6 +494,51 @@ var Bot = class {
   answer(cbId, text, alert = false) {
     return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert }).catch(() => null);
   }
+  // ---- чистый чат: служебные сообщения бота удаляются, когда больше не нужны ----
+  async trash(chatId, roundId, messageId) {
+    const key = `trash:${chatId}`;
+    const list = await this.session(key) ?? [];
+    list.push({ r: roundId, id: messageId });
+    await this.setSession(key, list.slice(-200));
+  }
+  async sendTemp(chatId, roundId, text, extra = {}) {
+    const sent = await this.send(chatId, text, extra);
+    if (sent?.message_id) await this.trash(chatId, roundId, sent.message_id);
+    return sent;
+  }
+  del(chatId, messageId) {
+    return this.tg("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => null);
+  }
+  /** Удаляет служебные сообщения раунда (и общие — ошибки, подсказки). */
+  async cleanup(chatId, roundId) {
+    const key = `trash:${chatId}`;
+    const list = await this.session(key) ?? [];
+    const go = list.filter((x) => x.r === roundId || x.r === null);
+    for (const x of go) await this.del(chatId, x.id);
+    await this.setSession(key, list.filter((x) => !go.includes(x)));
+  }
+  /** Сообщения участников, которые можно убрать после записи ответа (режим /tidy). */
+  async userTrash(chatId, roundId, userId, messageId) {
+    const key = `ut:${roundId}:${userId}`;
+    const list = await this.session(key) ?? [];
+    list.push(messageId);
+    await this.setSession(key, list.slice(-30));
+  }
+  async flushUser(chatId, roundId, userId) {
+    const key = `ut:${roundId}:${userId}`;
+    const list = await this.session(key) ?? [];
+    await this.dropSession(key);
+    if (!await this.isTidy(chatId)) return;
+    for (const id of list) await this.del(chatId, id);
+  }
+  async isTidy(chatId) {
+    try {
+      const [c] = await this.sql`select tidy from chats where id = ${chatId}`;
+      return !!c?.tidy;
+    } catch {
+      return false;
+    }
+  }
   kb(rows) {
     return { reply_markup: { inline_keyboard: rows.map((r) => r.map(([text, data]) => ({ text, callback_data: data }))) } };
   }
@@ -532,230 +563,58 @@ var Bot = class {
   async handleUpdate(u) {
     const chatId = u.message?.chat?.id ?? u.callback_query?.message?.chat?.id;
     try {
+      if (u.poll_answer) return await this.onPollAnswer(u.poll_answer);
       if (u.callback_query) return await this.onCallback(u.callback_query);
       if (u.message) return await this.onMessage(u.message);
     } catch (e) {
       const userMsg = e instanceof UserError ? e.message : "\u26A0\uFE0F \u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C, \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \u043C\u0438\u043D\u0443\u0442\u0443.";
       if (!(e instanceof UserError)) console.error("update failed", e);
       if (u.callback_query) await this.answer(u.callback_query.id, userMsg, true);
-      else if (chatId) await this.send(chatId, userMsg, u.message ? { reply_to_message_id: u.message.message_id } : {}).catch(() => null);
+      else if (chatId) await this.sendTemp(chatId, null, userMsg, u.message ? { reply_to_message_id: u.message.message_id } : {}).catch(() => null);
     }
+  }
+  /** Текущее планирование в чате (если есть) */
+  async activeRound(chatId) {
+    const [r] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+      where m.chat_id = ${chatId} and m.status = 'active' and r.status = 'collecting'
+      order by r.created_at desc limit 1`;
+    return r ?? null;
   }
   // deno-lint-ignore no-explicit-any
   async onMessage(msg) {
     const chat = msg.chat;
     const from = msg.from;
     if (!from || from.is_bot) return;
-    const text = (msg.text ?? "").trim();
+    const text = (msg.text ?? msg.caption ?? "").trim();
     if (chat.type === "private") {
       return this.send(
         chat.id,
-        `\u041F\u0440\u0438\u0432\u0435\u0442! \u042F <b>\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C</b> \u2014 \u0434\u043E\u0433\u043E\u0432\u0430\u0440\u0438\u0432\u0430\u044E\u0441\u044C \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0437\u0430 \u0432\u0430\u0441 \u0438 \u0441\u0430\u043C \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u044E \u043E\u043F\u0440\u043E\u0441 \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E.
+        `\u041F\u0440\u0438\u0432\u0435\u0442! \u042F <b>\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C</b> \u2014 \u043F\u043E\u043C\u043E\u0433\u0430\u044E \u0433\u0440\u0443\u043F\u043F\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0438 \u043D\u0435 \u0437\u0430\u0441\u043E\u0440\u044F\u044E \u0447\u0430\u0442.
 
-1. \u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u043C\u0435\u043D\u044F \u0432 \u0433\u0440\u0443\u043F\u043F\u043E\u0432\u043E\u0439 \u0447\u0430\u0442 \u0438 \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0442\u0430\u043C /new.
-2. \u041F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E: \xAB\u043C\u043E\u0433\u0443 \u0432 \u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \xAB\u0432 \u043F\u0442 \u0432 5 \u0442\u043E\u0436\u0435 \u043D\u043E\u0440\u043C\xBB \u2014 \u044F \u0441\u0430\u043C\u0430 \u0437\u0430\u043C\u0435\u0447\u0443, \u043F\u0435\u0440\u0435\u0441\u043F\u0440\u043E\u0448\u0443 \u0438 \u0437\u0430\u043F\u0438\u0448\u0443.
-3. \u041D\u0430\u043F\u043E\u043C\u043D\u044E \u0442\u0435\u043C, \u043A\u0442\u043E \u043C\u043E\u043B\u0447\u0438\u0442, \u0438 \u043F\u0440\u0435\u0434\u043B\u043E\u0436\u0443 \u0432\u0440\u0435\u043C\u044F \u2014 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440\u0443 \u043E\u0441\u0442\u0430\u0451\u0442\u0441\u044F \u043D\u0430\u0436\u0430\u0442\u044C \u043A\u043D\u043E\u043F\u043A\u0443.
-4. \u041F\u043E\u0442\u043E\u043C \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u043E \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435 \u043C\u0435\u0436\u0434\u0443 \u0432\u0441\u0435\u043C\u0438: \u0441\u043F\u0440\u043E\u0448\u0443 \u043C\u0435\u0442\u0440\u043E, \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443.
-
-\u041A\u043E\u043C\u0430\u043D\u0434\u044B: /new, /status, /help`
+1. \u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u043C\u0435\u043D\u044F \u0432 \u0433\u0440\u0443\u043F\u043F\u043E\u0432\u043E\u0439 \u0447\u0430\u0442 \u0438 \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0442\u0430\u043C <b>/plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435</b> \u2014 \u044F \u043F\u0440\u0438\u0448\u043B\u044E \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB.
+2. \u041E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E \u2014 \u044F \u043C\u043E\u043B\u0447\u0430 \u0447\u0438\u0442\u0430\u044E, \u043A\u0442\u043E \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442 \u0438 \u043A\u0430\u043A\u0438\u0435 \u043C\u0435\u0441\u0442\u0430 \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u044E\u0442.
+3. \u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 <b>/collect</b> \u0438\u043B\u0438 \xAB@${(await this.getMe()).username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB. \u041F\u0440\u0438\u0448\u043B\u044E \u043E\u0434\u043D\u0443 \u0441\u0432\u043E\u0434\u043A\u0443: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u043B\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u0430.
+4. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u2014 \u044F \u0437\u0430\u043A\u0440\u0435\u043F\u043B\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u0438 \u043D\u0430\u043F\u043E\u043C\u043D\u044E \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438.`
       );
     }
     await this.sql`insert into chats (id, title) values (${chat.id}, ${chat.title ?? null})
       on conflict (id) do update set title = excluded.title`;
     const me = await this.getMe();
     if (msg.new_chat_members?.some((m) => m.id === me.id)) {
-      return this.send(chat.id, `\u0412\u0441\u0435\u043C \u043F\u0440\u0438\u0432\u0435\u0442! \u042F \u043F\u043E\u043C\u043E\u0433\u0443 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435. \u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440, \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 /new \u2014 \u0438 \u043D\u0430\u0447\u043D\u0451\u043C.`);
+      return this.sendTemp(chat.id, null, `\u0412\u0441\u0435\u043C \u043F\u0440\u0438\u0432\u0435\u0442! \u042F \u043F\u043E\u043C\u043E\u0433\u0443 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0438 \u043D\u0435 \u0431\u0443\u0434\u0443 \u0441\u043F\u0430\u043C\u0438\u0442\u044C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435`);
     }
     const cmd = text.match(/^\/([a-z_]+)(?:@(\w+))?\s*([\s\S]*)$/i);
     if (cmd) {
       if (cmd[2] && cmd[2].toLowerCase() !== me.username.toLowerCase()) return;
       return this.onCommand(cmd[1].toLowerCase(), cmd[3].trim(), msg);
     }
-    const reply = msg.reply_to_message;
-    if (!text) return;
-    if (!reply || reply.from?.id !== me.id) return this.onAmbient(chat.id, msg);
-    const prompt = await this.session(`p:${chat.id}:${reply.message_id}`);
-    if (prompt?.kind === "title") {
-      if (prompt.user !== from.id) return;
-      await this.dropSession(`p:${chat.id}:${reply.message_id}`);
-      return this.startWizard(chat.id, from, text.slice(0, 80));
-    }
-    let roundId = prompt?.kind === "answer" ? prompt.round : null;
-    if (!roundId) {
-      const [r] = await this.sql`select r.id from rounds r join meetings m on m.id = r.meeting_id
-        where m.chat_id = ${chat.id} and r.invite_message_id = ${reply.message_id}`;
-      roundId = r?.id ?? null;
-    }
-    if (roundId) return this.onAnswer(chat.id, msg, roundId);
-    const [pr] = await this.sql`select r.id from rounds r join meetings m on m.id = r.meeting_id
-      where m.chat_id = ${chat.id} and (r.place->>'msg_id')::bigint = ${reply.message_id}`;
-    if (pr) return this.onStation(chat.id, msg, pr.id, true);
-    return this.onAmbient(chat.id, msg);
-  }
-  /** Сообщение в общем чате без реплая: бот сам замечает станцию метро или фразу про время. */
-  // deno-lint-ignore no-explicit-any
-  async onAmbient(chatId, msg) {
-    const text = msg.text.trim();
-    if (text.split(/\s+/).length <= 7) {
-      const [pr] = await this.sql`select r.id from rounds r join meetings m on m.id = r.meeting_id
-        where m.chat_id = ${chatId} and m.status = 'active' and r.place->>'stage' = 'collect'
-        order by r.created_at desc limit 1`;
-      if (pr && await this.onStation(chatId, msg, pr.id, false)) return;
-    }
-    const r = await this.latestRound(chatId, "collecting");
-    if (!r || !looksLikeAvailability(text)) return;
-    let parsed = parseAvailability(text, msk(r.created_at).dow, r.created_at);
-    let via = "text";
-    if (!parsed && this.env.llm && /(могу|смогу|удобно|свобод|получится|подойд|давай|буду|занят)/i.test(text)) {
-      parsed = await llmParse(text, this.env.llm, r.created_at).catch(() => null);
-      via = "llm";
-    }
-    if (!parsed) return;
-    const { m } = await this.roundCtx(r.id);
-    await this.proposeUpdate(chatId, msg, r, m, parsed, via);
-  }
-  /**
-   * Предлагает записать или дополнить ответ человека и ждёт «Да».
-   * Если ответ уже был, показывает, что получится после объединения.
-   */
-  // deno-lint-ignore no-explicit-any
-  async proposeUpdate(chatId, msg, r, m, parsed, via) {
-    const from = msg.from;
-    const name = nameOf(from);
-    const text = msg.text.trim();
-    const [existing] = await this.sql`select * from responses where round_id = ${r.id} and user_id = ${from.id} and confirmed`;
-    const additive = isAdditive(text);
-    const merged = existing ? mergeParsed(existing.parsed, parsed, additive) : parsed;
-    const id = crypto.randomUUID();
-    await this.setSession(`pu:${id}`, { round: r.id, user: from.id, name, parsed: merged, raw: text, via, isNew: !existing });
-    await this.event("response_received", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via, ambient: true, additive } });
-    const body = existing ? `${esc(name)}, ${additive ? "\u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C" : "\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C"} \u0432\u0430\u0448 \u043E\u0442\u0432\u0435\u0442 \u0434\u043B\u044F \xAB${esc(m.title)}\xBB: <b>${esc(describe(parsed))}</b>?
-\u041F\u043E\u043B\u0443\u0447\u0438\u0442\u0441\u044F: <b>${esc(describe(merged))}</b>` : `${esc(name)}, \u0437\u0430\u043F\u0438\u0441\u0430\u0442\u044C \u0432\u0430\u0448 \u043E\u0442\u0432\u0435\u0442 \u0434\u043B\u044F \xAB${esc(m.title)}\xBB: <b>${esc(describe(parsed))}</b>?`;
-    await this.send(chatId, body, { reply_to_message_id: msg.message_id, ...this.kb([[["\u2705 \u0414\u0430", `pu:${id}`], ["\u2716\uFE0F \u041D\u0435\u0442", `px:${id}`]]]) });
-  }
-  // ---------- место встречи ----------
-  stationsCache = null;
-  async stations() {
-    if (this.stationsCache) return this.stationsCache;
-    let rows = await this.sql`select name, lat, lng from stations`;
-    if (!rows.length) {
-      rows = await (this.env.loadStations ?? (() => fetchMoscowStations()))();
-      for (const s of rows) {
-        await this.sql`insert into stations (name, lat, lng) values (${s.name}, ${s.lat}, ${s.lng}) on conflict (name) do nothing`;
-      }
-    }
-    this.stationsCache = rows;
-    return rows;
-  }
-  /** Сохраняет станцию метро участника. Возвращает true, если станция распознана. */
-  // deno-lint-ignore no-explicit-any
-  async onStation(chatId, msg, roundId, direct) {
-    const st = matchStation(msg.text, await this.stations());
-    if (!st) {
-      if (direct) await this.send(chatId, `\u041D\u0435 \u043D\u0430\u0448\u043B\u0430 \u0442\u0430\u043A\u0443\u044E \u0441\u0442\u0430\u043D\u0446\u0438\u044E \u{1F914} \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440: <i>\u041A\u0443\u0440\u0441\u043A\u0430\u044F</i>.`, { reply_to_message_id: msg.message_id });
-      return false;
-    }
-    const { r, m } = await this.roundCtx(roundId);
-    const place = r.place ?? {};
-    place.stations = { ...place.stations ?? {}, [msg.from.id]: { name: nameOf(msg.from), station: st.name } };
-    await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-    await this.tg("setMessageReaction", { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: "emoji", emoji: "\u{1F44C}" }] }).catch(() => null);
-    await this.event("station_saved", { chat: chatId, meeting: m.id, round: r.id, user: msg.from.id, test: r.is_test, props: { station: st.name } });
-    await this.renderPlacePrompt(r.id);
-    return true;
-  }
-  placeText(m, place) {
-    const people = Object.values(place.stations ?? {});
-    return `\u{1F4CD} <b>\u0413\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F?</b> \xAB${esc(m.title)}\xBB
-\u0413\u043E\u0440\u043E\u0434: ${place.city === "other" ? "\u0434\u0440\u0443\u0433\u043E\u0439 (\u043F\u043E\u043A\u0430 \u043F\u043E\u0434\u0431\u0438\u0440\u0430\u044E \u043C\u0435\u0441\u0442\u0430 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E \u041C\u043E\u0441\u043A\u0432\u0435)" : "\u041C\u043E\u0441\u043A\u0432\u0430"}
-
-\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u043E\u0442\u0432\u0435\u0442, \u043E\u0442 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0432\u0430\u043C \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 <i>\u041A\u0443\u0440\u0441\u043A\u0430\u044F</i>. \u042F \u043D\u0430\u0439\u0434\u0443 \u043C\u0435\u0441\u0442\u0430 \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435 \u043C\u0435\u0436\u0434\u0443 \u0432\u0441\u0435\u043C\u0438.
-` + (people.length ? `
-\u{1F687} ${people.map((p) => `${esc(p.name)} \u2014 ${esc(p.station)}`).join(", ")}
-` : "") + `
-${esc(m.organizer_name)}, \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB.`;
-  }
-  placeKb(roundId, place) {
-    const mark = (on, t) => (on ? "\u2713 " : "") + t;
-    return this.kb([
-      [[mark(place.city !== "other", "\u{1F3D9} \u041C\u043E\u0441\u043A\u0432\u0430"), `pc:${roundId}:msk`], [mark(place.city === "other", "\u0414\u0440\u0443\u0433\u043E\u0439 \u0433\u043E\u0440\u043E\u0434"), `pc:${roundId}:other`]],
-      Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`]),
-      Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`]),
-      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`]),
-      [["\u{1F50E} \u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u043C\u0435\u0441\u0442\u043E", `pp:${roundId}`]]
-    ]);
-  }
-  async renderPlacePrompt(roundId) {
-    const { r, m } = await this.roundCtx(roundId);
-    if (r.place?.msg_id) await this.edit(m.chat_id, r.place.msg_id, this.placeText(m, r.place), this.placeKb(r.id, r.place));
-  }
-  /** После выбора времени — спрашиваем про место. Формат, атмосферу и станции берём с прошлой недели. */
-  // deno-lint-ignore no-explicit-any
-  async startPlace(r, m, cardId) {
-    const [prev] = await this.sql`select place from rounds where meeting_id = ${m.id} and number < ${r.number} and place is not null
-      order by number desc limit 1`;
-    const place = {
-      stage: "collect",
-      card_id: cardId,
-      city: prev?.place?.city ?? "msk",
-      format: prev?.place?.format ?? null,
-      vibe: prev?.place?.vibe ?? null,
-      stations: prev?.place?.stations ?? {},
-      offered: [],
-      votes: {}
-    };
-    const sent = await this.send(m.chat_id, this.placeText(m, place), this.placeKb(r.id, place));
-    place.msg_id = sent.message_id;
-    await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-  }
-  /** Подбор мест: середина между станциями участников + формат и атмосфера. */
-  async proposePlaces(roundId, userId, more = false) {
-    const { r, m } = await this.roundCtx(roundId);
-    if (m.organizer_id !== userId) throw new UserError(`\u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u043C\u0435\u0441\u0442\u043E \u043C\u043E\u0436\u0435\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u2014 ${m.organizer_name}.`);
-    const place = r.place ?? {};
-    if (place.city === "other") throw new UserError("\u041F\u043E\u043A\u0430 \u044F \u0437\u043D\u0430\u044E \u043C\u0435\u0441\u0442\u0430 \u0442\u043E\u043B\u044C\u043A\u043E \u0432 \u041C\u043E\u0441\u043A\u0432\u0435. \u0414\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u0435\u0441\u044C \u043E \u043C\u0435\u0441\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435, \u0430 \u0432\u0440\u0435\u043C\u044F \u044F \u0443\u0436\u0435 \u0437\u0430\u043F\u0438\u0441\u0430\u043B\u0430 \u{1F64C}");
-    const stations = await this.stations();
-    const byName = new Map(stations.map((s) => [s.name, s]));
-    const pts = Object.values(place.stations ?? {}).map((p) => byName.get(p.station)).filter(Boolean);
-    const mid = midpoint(pts);
-    const venues = await this.sql`select * from venues where is_active and city = 'Москва'`;
-    const ranked = rankVenues(venues, stations, mid, place.format ?? void 0, place.vibe ?? void 0, more ? place.offered ?? [] : []);
-    const top = ranked.slice(0, 3);
-    if (!top.length) throw new UserError("\u0411\u043E\u043B\u044C\u0448\u0435 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432 \u0432 \u043C\u043E\u0435\u0439 \u0431\u0430\u0437\u0435 \u043D\u0435\u0442 \u{1F615}");
-    place.offered = [.../* @__PURE__ */ new Set([...more ? place.offered ?? [] : [], ...top.map((t) => t.venue.id)])];
-    place.last = top.map((t) => t.venue.id);
-    place.stage = "proposed";
-    await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-    await this.event("places_proposed", { chat: m.chat_id, meeting: m.id, round: r.id, user: userId, test: r.is_test, props: { count: top.length, people: pts.length } });
-    const center = pts.length ? nearestStation(mid, stations).name : null;
-    const lines = top.map((t, i) => {
-      const v = t.venue;
-      return `${i + 1}. <b>${esc(v.name)}</b> \xB7 \u043C. ${esc(v.metro)}${pts.length ? ` \xB7 ~${t.km.toFixed(1).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u044B` : ""}
-<i>${esc(v.description)}</i>
-<a href="${yandexMapsUrl(v)}">\u042F\u043D\u0434\u0435\u043A\u0441.\u041A\u0430\u0440\u0442\u044B</a> \xB7 <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a>`;
-    });
-    const header = `\u{1F4CD} \u041C\u0435\u0441\u0442\u0430 \u0434\u043B\u044F \xAB${esc(m.title)}\xBB` + (center ? ` \xB7 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u043C\u0435\u0436\u0434\u0443 \u0432\u0430\u043C\u0438 \u2014 \u043E\u043A\u043E\u043B\u043E \u043C. ${esc(center)}` : " \xB7 \u0441\u0442\u0430\u043D\u0446\u0438\u0438 \u043F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043F\u0440\u0438\u0441\u043B\u0430\u043B, \u0438\u0449\u0443 \u0432 \u0446\u0435\u043D\u0442\u0440\u0435") + (place.format ? ` \xB7 ${FORMATS[place.format]}` : "") + (place.vibe ? ` \xB7 ${VIBES[place.vibe]}` : "");
-    await this.send(
-      m.chat_id,
-      `${header}
-
-${lines.join("\n\n")}
-
-${esc(m.organizer_name)}, \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043C\u0435\u0441\u0442\u043E:`,
-      this.kb([top.map((t, i) => [`${i + 1}. ${t.venue.name}`.slice(0, 30), `pk:${r.id}:${t.venue.id}`]), [["\u{1F504} \u0415\u0449\u0451 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B", `pm:${r.id}`]]])
-    );
-  }
-  // deno-lint-ignore no-explicit-any
-  placeVoteText(v, place) {
-    const votes = Object.values(place.votes ?? {});
-    const ok = votes.filter((x) => x.ok).map((x) => esc(x.name));
-    const no = votes.filter((x) => !x.ok).map((x) => esc(x.name));
-    return `\u{1F4CD} \u0412\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F: <b>${esc(v.name)}</b>, \u043C. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}
-<a href="${yandexMapsUrl(v)}">\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043D\u0430 \u042F\u043D\u0434\u0435\u043A\u0441.\u041A\u0430\u0440\u0442\u0430\u0445</a>
-
-\u0412\u0441\u0435\u043C \u0443\u0434\u043E\u0431\u043D\u043E?` + (ok.length ? `
-\u{1F44D} ${ok.join(", ")}` : "") + (no.length ? `
-\u{1F645} \u041D\u0435\u0443\u0434\u043E\u0431\u043D\u043E: ${no.join(", ")}` : "");
+    const mentioned = text.toLowerCase().includes("@" + me.username.toLowerCase()) || msg.reply_to_message?.from?.id === me.id;
+    if (mentioned && /(собер|сводк|предлож|итог|подбер|что получ)/i.test(text)) return this.collect(chat.id, from);
+    if (!text || text.length > 1500) return;
+    const r = await this.activeRound(chat.id);
+    if (!r) return;
+    await this.sql`insert into chat_log (round_id, user_id, name, text, ts)
+      values (${r.id}, ${from.id}, ${nameOf(from)}, ${text}, ${this.now()})`;
   }
   // deno-lint-ignore no-explicit-any
   async onCommand(cmd, arg, msg) {
@@ -764,175 +623,373 @@ ${esc(m.organizer_name)}, \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043
     switch (cmd) {
       case "start":
       case "help":
-        return this.send(
+        return this.sendTemp(
           chatId,
+          null,
           `<b>\u041A\u0430\u043A \u044F \u0440\u0430\u0431\u043E\u0442\u0430\u044E</b>
-/new \u2014 \u043D\u043E\u0432\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430 (\u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435, \u043A\u0430\u043A \u0447\u0430\u0441\u0442\u043E, \u0434\u043B\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u044C)
-\u041F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u043E\u0431\u044B\u0447\u043D\u044B\u043C \u0442\u0435\u043A\u0441\u0442\u043E\u043C: \xAB\u0432\u0442 \u043F\u043E\u0441\u043B\u0435 18\xBB, \xAB\u0431\u0443\u0434\u043D\u0438 \u0432\u0435\u0447\u0435\u0440\u043E\u043C, \u043F\u0442 \u043D\u0435 \u043C\u043E\u0433\u0443\xBB, \xAB\u043C\u043E\u0433\u0443 \u0435\u0449\u0451 \u0432 \u0441\u0431 \u0443\u0442\u0440\u043E\u043C\xBB \u2014 \u044F \u043F\u0435\u0440\u0435\u0441\u043F\u0440\u043E\u0448\u0443 \u0438 \u0437\u0430\u043F\u0438\u0448\u0443. \u041C\u043E\u0436\u043D\u043E \u0438 \u0440\u0435\u043F\u043B\u0430\u0435\u043C \u043D\u0430 \u043F\u0440\u0438\u0433\u043B\u0430\u0448\u0435\u043D\u0438\u0435.
-/status \u2014 \u043A\u0442\u043E \u043E\u0442\u0432\u0435\u0442\u0438\u043B \u0438 \u043A\u043E\u0433\u043E \u0436\u0434\u0451\u043C
-/slots \u2014 \u043F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F (\u0447\u0435\u0440\u0435\u0437 \u0441\u0443\u0442\u043A\u0438 \u043F\u0440\u0435\u0434\u043B\u043E\u0436\u0443 \u0441\u0430\u043C\u0430)
-\u041F\u043E\u0441\u043B\u0435 \u0432\u044B\u0431\u043E\u0440\u0430 \u0432\u0440\u0435\u043C\u0435\u043D\u0438 \u043F\u043E\u043C\u043E\u0433\u0443 \u0441 \u043C\u0435\u0441\u0442\u043E\u043C: \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0441\u0432\u043E\u0451 \u043C\u0435\u0442\u0440\u043E, \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u0432\u044B\u0431\u0435\u0440\u0435\u0442 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443.
-/stop \u2014 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0435\u0436\u0435\u043D\u0435\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043F\u043E\u0432\u0442\u043E\u0440
+/plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u2014 \u043D\u0430\u0447\u0430\u0442\u044C \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435: \u043F\u0440\u0438\u0448\u043B\u044E \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB
+\u0414\u0430\u043B\u044C\u0448\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E \u2014 \u044F \u043C\u043E\u043B\u0447\u0430 \u0447\u0438\u0442\u0430\u044E \u0438 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u0438\u0448\u0443.
+/collect \u2014 \u0441\u043E\u0431\u0440\u0430\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u043B\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u0430 (\u0438\u043B\u0438 \xAB@${(await this.getMe()).username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB)
+/places \u2014 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442
+/remind \u2014 \u043D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F
+/status \u2014 \u0447\u0442\u043E \u0441\u0435\u0439\u0447\u0430\u0441 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C
+/stop \u2014 \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435
 /testmode \u2014 \u0443\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C (\u0437\u0430\u043F\u0438\u0441\u0438 \u043D\u0435 \u043F\u043E\u043F\u0430\u0434\u0443\u0442 \u0432 \u0440\u0435\u0430\u043B\u044C\u043D\u044B\u0435 \u043C\u0435\u0442\u0440\u0438\u043A\u0438)` + (this.env.dashboardUrl ? `
 /metrics \u2014 \u043F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A` : "")
         );
-      case "new":
-        if (arg) return this.startWizard(chatId, from, arg.slice(0, 80));
-        {
-          const sent = await this.send(
-            chatId,
-            `${mention(from.id, nameOf(from))}, \u043A\u0430\u043A \u043D\u0430\u0437\u043E\u0432\u0451\u043C \u0432\u0441\u0442\u0440\u0435\u0447\u0443? \u041E\u0442\u0432\u0435\u0442\u044C\u0442\u0435 \u043D\u0430 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440: <i>\u0419\u043E\u0433\u0430 \u043F\u043E \u0441\u0440\u0435\u0434\u0430\u043C</i>`,
-            { reply_markup: { force_reply: true, selective: true, input_field_placeholder: "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438" }, reply_to_message_id: msg.message_id }
-          );
-          await this.setSession(`p:${chatId}:${sent.message_id}`, { kind: "title", user: from.id });
+      case "plan":
+      case "new": {
+        const exists = await this.activeRound(chatId);
+        if (exists) {
+          const [m] = await this.sql`select title from meetings where id = ${exists.meeting_id}`;
+          throw new UserError(`\u0423\u0436\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C \xAB${m.title}\xBB. /collect \u2014 \u0441\u0432\u043E\u0434\u043A\u0430, /stop \u2014 \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u044C.`);
         }
-        return;
-      case "status":
-        return this.showStatus(chatId);
-      case "slots": {
-        const r = await this.latestRound(chatId, "collecting");
-        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u043E\u0442\u043A\u0440\u044B\u0442\u043E\u0433\u043E \u043E\u043F\u0440\u043E\u0441\u0430. \u0421\u043E\u0437\u0434\u0430\u0439\u0442\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0443: /new");
-        return this.proposeSlots(r.id, from.id);
+        return this.startPlan(chatId, from, arg);
+      }
+      case "collect":
+      case "slots":
+        return this.collect(chatId, from);
+      case "places": {
+        const r = await this.activeRound(chatId);
+        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        return this.showCarousel(r.id, 0, null);
+      }
+      case "remind": {
+        const r = await this.activeRound(chatId) ?? (await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+          where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`)[0];
+        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0432\u0441\u0442\u0440\u0435\u0447. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
+      }
+      case "status": {
+        const r = await this.activeRound(chatId);
+        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        const { m } = await this.roundCtx(r.id);
+        const ps = await this.participants(r.id);
+        const [{ n }] = await this.sql`select count(*)::int as n from chat_log where round_id = ${r.id}`;
+        return this.sendTemp(chatId, r.id, `\u{1F4CB} \u041F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C \xAB${esc(m.title)}\xBB
+${this.peopleLine(ps)}
+\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 \u0432 \u043E\u0431\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u0438: ${n}
+\u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 /collect`);
       }
       case "stop": {
-        const [m] = await this.sql`select * from meetings where chat_id = ${chatId} and status = 'active' order by created_at desc limit 1`;
-        if (!m) throw new UserError("\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447.");
-        return this.stopMeeting(m.id, from.id, chatId);
+        const r = await this.activeRound(chatId);
+        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C.");
+        const { m } = await this.roundCtx(r.id);
+        await this.sql`update rounds set status = 'closed', next_round_at = null where id = ${r.id}`;
+        await this.sql`update meetings set status = 'stopped' where id = ${m.id}`;
+        await this.sql`delete from chat_log where round_id = ${r.id}`;
+        if (r.poll_message_id) await this.tg("stopPoll", { chat_id: chatId, message_id: r.poll_message_id }).catch(() => null);
+        if (r.pin_message_id) await this.del(chatId, r.pin_message_id);
+        if (r.summary_message_id) await this.del(chatId, r.summary_message_id);
+        await this.cleanup(chatId, r.id);
+        await this.event("plan_stopped", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test });
+        return this.sendTemp(chatId, null, `\u23F9 \u041F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \xAB${esc(m.title)}\xBB \u043E\u0442\u043C\u0435\u043D\u0435\u043D\u043E, \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0443 \u044F \u0437\u0430\u0431\u044B\u043B\u0430.`);
       }
       case "testmode": {
         const [c] = await this.sql`update chats set is_test = not is_test where id = ${chatId} returning is_test`;
-        return this.send(chatId, c.is_test ? "\u{1F9EA} \u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u043A\u043B\u044E\u0447\u0451\u043D: \u043D\u043E\u0432\u044B\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u044D\u0442\u043E\u0433\u043E \u0447\u0430\u0442\u0430 \u043F\u043E\u043C\u0435\u0447\u0430\u044E\u0442\u0441\u044F \u043A\u0430\u043A \u0442\u0435\u0441\u0442\u043E\u0432\u044B\u0435 \u0438 \u043D\u0435 \u043F\u043E\u043F\u0430\u0434\u0430\u044E\u0442 \u0432 \u0440\u0435\u0430\u043B\u044C\u043D\u044B\u0435 \u043C\u0435\u0442\u0440\u0438\u043A\u0438. \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435 \u2014 \u0447\u0435\u0440\u0435\u0437 3 \u043C\u0438\u043D\u0443\u0442\u044B, /nextweek \u2014 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0440\u0430\u0437\u0443." : "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D: \u043D\u043E\u0432\u044B\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u0441\u0447\u0438\u0442\u0430\u044E\u0442\u0441\u044F \u043D\u0430\u0441\u0442\u043E\u044F\u0449\u0438\u043C\u0438.");
+        return this.sendTemp(chatId, null, c.is_test ? "\u{1F9EA} \u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C: \u043D\u043E\u0432\u044B\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u044D\u0442\u043E\u0433\u043E \u0447\u0430\u0442\u0430 \u2014 \u0442\u0435\u0441\u0442\u043E\u0432\u044B\u0435 \u0438 \u043D\u0435 \u043F\u043E\u043F\u0430\u0434\u0443\u0442 \u0432 \u0440\u0435\u0430\u043B\u044C\u043D\u044B\u0435 \u043C\u0435\u0442\u0440\u0438\u043A\u0438. \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F \u043F\u0440\u0438\u0445\u043E\u0434\u044F\u0442 \u0447\u0430\u0449\u0435, /nextweek \u2014 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0440\u0430\u0437\u0443." : "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D.");
       }
       case "nextweek": {
         const [c] = await this.sql`select is_test from chats where id = ${chatId}`;
         if (!c?.is_test) throw new UserError("\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0432 \u0443\u0447\u0435\u0431\u043D\u043E\u043C \u0440\u0435\u0436\u0438\u043C\u0435 (/testmode).");
-        const [m] = await this.sql`select * from meetings where chat_id = ${chatId} and status = 'active' and recurrence = 'weekly' order by created_at desc limit 1`;
-        if (!m) throw new UserError("\u041D\u0435\u0442 \u0430\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0435\u0436\u0435\u043D\u0435\u0434\u0435\u043B\u044C\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438.");
-        await this.sql`update rounds set next_round_at = ${this.now()} where meeting_id = ${m.id} and next_round_at is not null`;
+        await this.sql`update rounds set next_round_at = ${this.now()} where next_round_at is not null
+          and meeting_id in (select id from meetings where chat_id = ${chatId})`;
         await this.tick();
         return;
       }
       case "metrics":
-        return this.send(chatId, this.env.dashboardUrl ? `\u{1F4CA} \u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A: ${this.env.dashboardUrl}` : "\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A \u043F\u043E\u043A\u0430 \u043D\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u0430.");
+        return this.sendTemp(chatId, null, this.env.dashboardUrl ? `\u{1F4CA} \u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A: ${this.env.dashboardUrl}` : "\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A \u043F\u043E\u043A\u0430 \u043D\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u0430.");
     }
   }
-  // ---------- создание встречи ----------
+  // ---------- планирование: опрос и плашка ----------
   // deno-lint-ignore no-explicit-any
-  async startWizard(chatId, from, title) {
-    const [c] = await this.sql`select is_test from chats where id = ${chatId}`;
-    const [m] = await this.sql`insert into meetings (chat_id, organizer_id, organizer_name, title, is_test, created_at)
-      values (${chatId}, ${from.id}, ${nameOf(from)}, ${title}, ${c?.is_test ?? false}, ${this.now()}) returning id`;
-    await this.send(
-      chatId,
-      `\xAB${esc(title)}\xBB \u2014 \u043A\u0430\u043A \u0447\u0430\u0441\u0442\u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u0442\u0435\u0441\u044C?`,
-      this.kb([[["\u{1F501} \u041A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E", `w:${m.id}:weekly`], ["1\uFE0F\u20E3 \u041E\u0434\u0438\u043D \u0440\u0430\u0437", `w:${m.id}:once`]]])
-    );
-  }
-  // ---------- раунды ----------
-  async latestRound(chatId, status) {
-    const rows = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
-      where m.chat_id = ${chatId} and m.status = 'active' ${status ? this.sql`and r.status = ${status}` : this.sql``}
-      order by r.created_at desc limit 1`;
-    return rows[0] ?? null;
-  }
-  // deno-lint-ignore no-explicit-any
-  async createRound(m, number) {
+  async startPlan(chatId, from, arg, meeting) {
+    const [c] = await this.sql`select is_test, remind_every_days, day_reminder from chats where id = ${chatId}`;
+    let m = meeting;
+    if (!m) {
+      let title = arg.trim() || "\u0412\u0441\u0442\u0440\u0435\u0447\u0430";
+      let duration = 90;
+      const d = title.match(/(\d+(?:[.,]\d)?)\s*(?:ч|час)/i);
+      if (d) {
+        duration = Math.round(parseFloat(d[1].replace(",", ".")) * 60);
+        title = title.replace(d[0], "").replace(/\s+на\s*$/, "").trim() || "\u0412\u0441\u0442\u0440\u0435\u0447\u0430";
+      }
+      [m] = await this.sql`insert into meetings (chat_id, organizer_id, organizer_name, title, duration_min, recurrence, status, is_test, created_at)
+        values (${chatId}, ${from.id}, ${nameOf(from)}, ${title.slice(0, 80)}, ${Math.min(Math.max(duration, 30), 600)}, 'once', 'active', ${c?.is_test ?? false}, ${this.now()})
+        returning *`;
+    }
+    const [{ n }] = await this.sql`select coalesce(max(number), 0)::int as n from rounds where meeting_id = ${m.id}`;
     const now = this.now();
-    const delayH = m.is_test ? 0.05 : this.env.remindAfterHours ?? 12;
-    const remindAt = new Date(now.getTime() + delayH * 36e5);
-    const nextAt = m.recurrence === "weekly" ? addDays(now, 7) : null;
     const s = msk(now);
-    const startsOn = `${s.y}-${String(s.m + 1).padStart(2, "0")}-${String(s.d).padStart(2, "0")}`;
-    const [r] = await this.sql`insert into rounds (meeting_id, number, starts_on, remind_at, next_round_at, is_test, created_at)
-      values (${m.id}, ${number}, ${startsOn}, ${remindAt}, ${nextAt}, ${m.is_test}, ${now}) returning *`;
-    const end = addDays(now, 6);
-    const text = (m.is_test ? "\u{1F9EA} <i>\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430</i>\n" : "") + `\u{1F4C5} <b>${esc(m.title)}</b>${m.recurrence === "weekly" ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${number}` : ""}
-\u041A\u043E\u0433\u0434\u0430 \u0432\u0430\u043C \u0443\u0434\u043E\u0431\u043D\u043E \u0441 ${dayLabel(now)} \u043F\u043E ${dayLabel(end)}? \u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u0437\u0430\u0439\u043C\u0451\u0442 ${fmtDur(m.duration_min)}.
-
-<b>\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u043E\u0431\u044B\u0447\u043D\u044B\u043C \u0442\u0435\u043A\u0441\u0442\u043E\u043C</b>, \u043A\u043E\u0433\u0434\u0430 \u0432\u0430\u043C \u0443\u0434\u043E\u0431\u043D\u043E, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440:
-<i>\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19, \u043F\u0442 \u043D\u0435 \u043C\u043E\u0433\u0443</i>
-\u042F \u043F\u0435\u0440\u0435\u0441\u043F\u0440\u043E\u0448\u0443 \u0438 \u0437\u0430\u043F\u0438\u0448\u0443. \u0414\u043E\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043F\u043E\u0442\u043E\u043C \u0442\u043E\u0436\u0435 \u043C\u043E\u0436\u043D\u043E: \xAB\u043C\u043E\u0433\u0443 \u0435\u0449\u0451 \u0432 \u0441\u0431 \u0443\u0442\u0440\u043E\u043C\xBB.` + (number > 1 ? `
-\u0415\u0441\u043B\u0438 \u0432\u0441\u0451 \u043A\u0430\u043A \u043D\u0430 \u043F\u0440\u043E\u0448\u043B\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435 \u2014 \u043E\u0442\u0432\u0435\u0442\u044C\u0442\u0435 \xAB\u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E\xBB.` : "") + `
-
-\u0418\u043B\u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u043D\u0438\u0436\u0435.`;
-    try {
-      const sent = await this.send(m.chat_id, text, this.kb([[["\u{1F5D3} \u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438", `g:${r.id}`], ["\u{1F645} \u041D\u0435 \u0441\u043C\u043E\u0433\u0443", `n:${r.id}`]]]));
-      await this.sql`update rounds set invite_message_id = ${sent.message_id} where id = ${r.id}`;
-      r.invite_message_id = sent.message_id;
-    } catch (e) {
-      await this.sql`delete from rounds where id = ${r.id}`;
-      throw e;
-    }
-    await this.event(number === 1 ? "invite_sent" : "round_repeated", { chat: m.chat_id, meeting: m.id, round: r.id, test: m.is_test, props: { number } });
+    const [r] = await this.sql`insert into rounds (meeting_id, number, starts_on, is_test, created_at, remind_every_days, day_reminder)
+      values (${m.id}, ${n + 1}, ${`${s.y}-${String(s.m + 1).padStart(2, "0")}-${String(s.d).padStart(2, "0")}`}, ${m.is_test}, ${now},
+              ${c?.remind_every_days ?? 1}, ${c?.day_reminder ?? "morning"}) returning *`;
+    const members = await this.tg("getChatMemberCount", { chat_id: chatId }).catch(() => null);
+    const poll = await this.tg("sendPoll", {
+      chat_id: chatId,
+      question: `\u041A\u0442\u043E \u0438\u0434\u0451\u0442 \u043D\u0430 \xAB${m.title}\xBB?`.slice(0, 300),
+      is_anonymous: false,
+      options: [{ text: "\u0418\u0434\u0443" }, { text: "\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E" }, { text: "\u041D\u0435 \u0441\u043C\u043E\u0433\u0443" }]
+    });
+    await this.sql`update rounds set poll_id = ${poll.poll.id}, poll_message_id = ${poll.message_id},
+      members_count = ${typeof members === "number" ? members : null} where id = ${r.id}`;
+    const pin = await this.send(chatId, await this.plashkaText(r.id));
+    await this.sql`update rounds set pin_message_id = ${pin.message_id} where id = ${r.id}`;
+    await this.tg("pinChatMessage", { chat_id: chatId, message_id: pin.message_id, disable_notification: true }).catch(() => null);
+    await this.cleanup(chatId, null);
+    await this.event(n === 0 ? "plan_started" : "round_repeated", { chat: chatId, meeting: m.id, round: r.id, user: from?.id, test: m.is_test, props: { number: n + 1 } });
     return r;
   }
-  // deno-lint-ignore no-explicit-any
-  async roundCtx(roundId) {
-    const [r] = await this.sql`select * from rounds where id = ${roundId}`;
-    if (!r) throw new UserError("\u042D\u0442\u043E\u0442 \u043E\u043F\u0440\u043E\u0441 \u0443\u0436\u0435 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D.");
-    const [m] = await this.sql`select * from meetings where id = ${r.meeting_id}`;
-    return { r, m };
+  async participants(roundId) {
+    return await this.sql`select user_id, name, status from participants where round_id = ${roundId} order by updated_at`;
   }
-  /** Участники встречи: все, кто хоть раз отвечал в этом или прошлых раундах */
-  async participants(meetingId, upToNumber) {
-    return await this.sql`select distinct on (x.user_id) x.user_id, x.user_name from responses x join rounds r on r.id = x.round_id
-      where r.meeting_id = ${meetingId} and r.number <= ${upToNumber} and x.confirmed
-      order by x.user_id, x.updated_at desc`;
+  peopleLine(ps) {
+    const by = (s) => ps.filter((p) => p.status === s).map((p) => esc(p.name));
+    const go = by("going"), maybe = by("maybe"), no = by("no");
+    if (!ps.length) return "\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \u043F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F.";
+    return [go.length ? `\u2705 \u0418\u0434\u0443\u0442: ${go.join(", ")}` : "", maybe.length ? `\u{1F914} \u0414\u0443\u043C\u0430\u044E\u0442: ${maybe.join(", ")}` : "", no.length ? `\u{1F645} \u041D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${no.join(", ")}` : ""].filter(Boolean).join("\n");
   }
-  // ---------- ответ участника ----------
-  // deno-lint-ignore no-explicit-any
-  async onAnswer(chatId, msg, roundId) {
-    const from = msg.from;
-    const text = msg.text.trim();
+  async plashkaText(roundId) {
     const { r, m } = await this.roundCtx(roundId);
-    if (r.status !== "collecting") {
-      const when = r.confirmed_slot ? slotText(r.created_at, r.confirmed_slot, true) : null;
-      throw new UserError(when ? `\u0412\u0440\u0435\u043C\u044F \u0443\u0436\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043E: ${when}. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043E\u043F\u0440\u043E\u0441 \u043F\u0440\u0438\u0434\u0451\u0442 \u0441\u0430\u043C.` : "\u042D\u0442\u043E\u0442 \u043E\u043F\u0440\u043E\u0441 \u0443\u0436\u0435 \u0437\u0430\u043A\u0440\u044B\u0442.");
+    const me = await this.getMe();
+    return (m.is_test ? "\u{1F9EA} <i>\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430</i>\n" : "") + `\u{1F5D3} <b>\u041F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C \xAB${esc(m.title)}\xBB</b>${r.number > 1 ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${r.number}` : ""}
+\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u0432\u044B\u0448\u0435 \u2014 \u0432\u0440\u0435\u043C\u044F \u0438 \u043F\u043E\u0436\u0435\u043B\u0430\u043D\u0438\u044F \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u044E \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0442\u0435\u0445, \u043A\u0442\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F. \u041F\u0435\u0440\u0435\u0434\u0443\u043C\u0430\u043B\u0438 \u2014 \u043F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435.
+
+${this.peopleLine(await this.participants(r.id))}
+
+\u041E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E, \u044F \u043C\u043E\u043B\u0447\u0430 \u0447\u0438\u0442\u0430\u044E. \u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 /collect \u0438\u043B\u0438 \xAB@${me.username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB.`;
+  }
+  // deno-lint-ignore no-explicit-any
+  async onPollAnswer(pa) {
+    const [r] = await this.sql`select * from rounds where poll_id = ${pa.poll_id}`;
+    if (!r) return;
+    const user = pa.user;
+    if (!pa.option_ids?.length) {
+      await this.sql`delete from participants where round_id = ${r.id} and user_id = ${user.id}`;
+    } else {
+      const status = ["going", "maybe", "no"][pa.option_ids[0]] ?? "maybe";
+      await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at)
+        values (${r.id}, ${user.id}, ${nameOf(user)}, ${status}, ${r.is_test}, ${this.now()})
+        on conflict (round_id, user_id) do update set status = excluded.status, name = excluded.name, updated_at = excluded.updated_at`;
     }
-    const name = nameOf(from);
-    let parsed = null;
-    let via = "text";
-    if (/^(как обычно|как в прошлый раз|так же|также|как раньше|как всегда)\.?!?$/i.test(text) && r.number > 1) {
-      const [prev] = await this.sql`select x.parsed from responses x join rounds rr on rr.id = x.round_id
-        where rr.meeting_id = ${m.id} and rr.number < ${r.number} and x.user_id = ${from.id} and x.confirmed
-        order by rr.number desc limit 1`;
-      if (prev) {
-        parsed = prev.parsed;
-        via = "repeat";
+    await this.event("poll_vote", { round: r.id, meeting: r.meeting_id, user: user.id, test: r.is_test, props: { options: pa.option_ids } });
+    const { m } = await this.roundCtx(r.id);
+    if (r.pin_message_id && r.status === "collecting") await this.edit(m.chat_id, r.pin_message_id, await this.plashkaText(r.id));
+  }
+  // ---------- сводка по команде ----------
+  // deno-lint-ignore no-explicit-any
+  async collect(chatId, from) {
+    const r = await this.activeRound(chatId);
+    if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+    const { m } = await this.roundCtx(r.id);
+    const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
+    if (!ps.length) throw new UserError("\u041F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u2014 \u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C, \u0438 \u044F \u0441\u043E\u0431\u0435\u0440\u0443 \u0441\u0432\u043E\u0434\u043A\u0443.");
+    const log = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
+    await this.sql`update rounds set collects = collects + 1 where id = ${r.id}`;
+    const an = await this.analyze(r, m, ps, log);
+    for (const p of ps) {
+      const parsed = an.people[p.user_id];
+      if (!parsed) continue;
+      await this.sql`insert into responses (round_id, user_id, user_name, raw_text, parsed, via, confirmed, is_test, created_at, updated_at)
+        values (${r.id}, ${p.user_id}, ${p.name}, ${an.evidence[p.user_id] ?? null}, ${this.sql.json(parsed)}, ${an.via}, true, ${r.is_test}, ${this.now()}, ${this.now()})
+        on conflict (round_id, user_id) do update set parsed = excluded.parsed, raw_text = excluded.raw_text, via = excluded.via,
+          confirmed = true, user_name = excluded.user_name, updated_at = excluded.updated_at`;
+    }
+    const people = ps.filter((p) => an.people[p.user_id]).map((p) => ({ userId: p.user_id, name: p.name, parsed: an.people[p.user_id] }));
+    let dows = windowDows(r.created_at);
+    if (msk(this.now()).minutes > 17 * 60 && sameDay(this.now(), r.created_at)) dows = dows.slice(1);
+    const slots = people.length ? findSlots(people, m.duration_min, dows, 3).map((s) => ({ ...s, total: ps.length })) : [];
+    const place = r.place ?? {};
+    const stations = await this.stations();
+    const byName = new Map(stations.map((s) => [s.name.toLowerCase().replace(/ё/g, "\u0435"), s]));
+    const st = { ...place.stations ?? {} };
+    for (const x of an.stations) {
+      const s = byName.get(x.name.toLowerCase().replace(/ё/g, "\u0435")) ?? matchStation(x.name, stations);
+      const who = ps.find((p) => p.user_id === x.user) ?? (await this.sql`select name from chat_log where round_id = ${r.id} and user_id = ${x.user} limit 1`)[0];
+      if (s && who) st[x.user] = { name: who.name, station: s.name };
+    }
+    if (an.format) place.format = an.format;
+    if (an.vibe) place.vibe = an.vibe;
+    const venues = await this.sql`select * from venues where is_active and city = 'Москва'`;
+    const mentioned = [];
+    for (const v of an.venues) {
+      const hit = venues.find((x) => x.name.toLowerCase() === v.name.toLowerCase() || v.name.toLowerCase().includes(x.name.toLowerCase()));
+      if (!mentioned.some((mm) => mm.name.toLowerCase() === (hit?.name ?? v.name).toLowerCase())) mentioned.push({ id: hit?.id, name: hit?.name ?? v.name, by: v.by });
+    }
+    const pts = Object.values(st).map((x) => stations.find((s) => s.name === x.station)).filter(Boolean);
+    const mid = midpoint(pts);
+    const ranked = rankVenues(venues, stations, mid, place.format ?? void 0, place.vibe ?? void 0);
+    const mentionedIds = mentioned.filter((x) => x.id).map((x) => x.id);
+    place.stations = st;
+    place.mentioned = mentioned;
+    place.ranked = [...mentionedIds, ...ranked.map((x) => x.venue.id).filter((id) => !mentionedIds.includes(id))].slice(0, 12);
+    place.km = Object.fromEntries(ranked.map((x) => [x.venue.id, Math.round(x.km * 10) / 10]));
+    place.center = pts.length ? nearestStation(mid, stations).name : null;
+    await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)}, place = ${this.sql.json(place)} where id = ${r.id}`;
+    await this.event("collect_requested", {
+      chat: chatId,
+      meeting: m.id,
+      round: r.id,
+      user: from?.id,
+      test: r.is_test,
+      props: { via: an.via, participants: ps.length, with_time: people.length, slots: slots.length, stations: pts.length, mentioned: mentioned.length, log: log.length }
+    });
+    await this.setSession(`an:${r.id}`, { noData: ps.filter((p) => !an.people[p.user_id]).map((p) => p.name), noneWeek: people.filter((p) => p.parsed.noneThisWeek).map((p) => p.name), via: an.via });
+    if (r.summary_message_id) await this.del(chatId, r.summary_message_id);
+    await this.cleanup(chatId, r.id);
+    const sent = await this.send(chatId, await this.summaryText(r.id), await this.summaryKb(r.id));
+    await this.sql`update rounds set summary_message_id = ${sent.message_id} where id = ${r.id}`;
+  }
+  /** Разбор переписки: нейросеть, а без неё — правила. */
+  // deno-lint-ignore no-explicit-any
+  async analyze(r, m, ps, log) {
+    if (this.env.llm && log.length) {
+      try {
+        const res = await llmCollect(this.env.llm, m.title, r.created_at, ps, log);
+        if (res) return { ...res, via: "llm" };
+      } catch (e) {
+        console.error("llm collect failed", e);
       }
     }
-    if (!parsed) parsed = parseAvailability(text, msk(r.created_at).dow, r.created_at);
-    if (!parsed && this.env.llm) {
-      parsed = await llmParse(text, this.env.llm, r.created_at).catch(() => null);
-      if (parsed) via = "llm";
+    const people = {};
+    const evidence = {};
+    for (const p of ps) {
+      let acc = null;
+      const used = [];
+      for (const l of log.filter((x) => x.user_id === p.user_id)) {
+        if (!strongAvailability(l.text)) continue;
+        const parsed = parseAvailability(l.text, msk(r.created_at).dow, r.created_at);
+        if (!parsed) continue;
+        acc = acc ? mergeParsed(acc, parsed, isAdditive(l.text)) : parsed;
+        used.push(l.text);
+      }
+      if (acc) {
+        people[p.user_id] = acc;
+        evidence[p.user_id] = used.join(" | ").slice(0, 500);
+      }
     }
-    const [existing] = await this.sql`select * from responses where round_id = ${r.id} and user_id = ${from.id}`;
-    if (parsed && existing?.confirmed && via !== "repeat") return this.proposeUpdate(chatId, msg, r, m, parsed, via);
-    if (!parsed) {
-      if (existing) await this.sql`update responses set attempts = attempts + 1, updated_at = ${this.now()} where id = ${existing.id}`;
-      else await this.sql`insert into responses (round_id, user_id, user_name, raw_text, confirmed, is_test, created_at, updated_at)
-        values (${r.id}, ${from.id}, ${name}, ${text}, false, ${r.is_test}, ${this.now()}, ${this.now()})`;
-      await this.event("parse_failed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { text } });
-      const sent = await this.send(
-        chatId,
-        `\u041D\u0435 \u043F\u043E\u043D\u044F\u043B\u0430 \u0434\u0435\u043D\u044C \u0438 \u0432\u0440\u0435\u043C\u044F \u{1F914} \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440: <i>\u0432\u0442 \u043F\u043E\u0441\u043B\u0435 18</i>, <i>\u0441\u0440 12\u201315</i> \u0438\u043B\u0438 <i>\u0431\u0443\u0434\u043D\u0438 \u0432\u0435\u0447\u0435\u0440\u043E\u043C, \u043F\u0442 \u043D\u0435 \u043C\u043E\u0433\u0443</i>.
-\u041E\u0442\u0432\u0435\u0442\u044C\u0442\u0435 \u043D\u0430 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438.`,
-        { reply_to_message_id: msg.message_id, ...this.kb([[["\u{1F5D3} \u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438", `g:${r.id}`]]]) }
-      );
-      await this.setSession(`p:${chatId}:${sent.message_id}`, { kind: "answer", round: r.id });
-      return;
+    const stations = [];
+    const list = await this.stations();
+    for (const l of log) {
+      if (l.text.split(/\s+/).length > 10) continue;
+      const s = matchStation(l.text, list);
+      if (s) stations.push({ user: l.user_id, name: s.name });
     }
-    const [resp] = existing ? await this.sql`update responses set raw_text = ${text}, parsed = ${this.sql.json(parsed)}, via = ${via},
-          attempts = attempts + 1, confirmed = false, user_name = ${name}, updated_at = ${this.now()}
-          where id = ${existing.id} returning *` : await this.sql`insert into responses (round_id, user_id, user_name, raw_text, parsed, via, is_test, created_at, updated_at)
-          values (${r.id}, ${from.id}, ${name}, ${text}, ${this.sql.json(parsed)}, ${via}, ${r.is_test}, ${this.now()}, ${this.now()}) returning *`;
-    await this.event("response_received", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via } });
-    const prefix = via === "repeat" ? "\u041A\u0430\u043A \u043D\u0430 \u043F\u0440\u043E\u0448\u043B\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435" : "\u041F\u043E\u043D\u044F\u043B\u0430 \u0442\u0430\u043A";
-    await this.send(
-      chatId,
-      `${esc(name)}, ${prefix.toLowerCase()}: <b>${esc(describe(parsed))}</b>. \u0412\u0435\u0440\u043D\u043E?`,
-      { reply_to_message_id: msg.message_id, ...this.kb([[["\u2705 \u0414\u0430", `y:${resp.id}`], ["\u270F\uFE0F \u0418\u0441\u043F\u0440\u0430\u0432\u0438\u0442\u044C", `e:${resp.id}`]]]) }
-    );
+    const venues = [];
+    const all = await this.sql`select name from venues where is_active`;
+    for (const l of log) for (const v of all) if (v.name.length >= 4 && l.text.toLowerCase().includes(v.name.toLowerCase())) venues.push({ name: v.name, by: l.name });
+    return { people, evidence, stations, venues, format: null, vibe: null, via: "text" };
+  }
+  async summaryText(roundId) {
+    const { r, m } = await this.roundCtx(roundId);
+    const an = await this.session(`an:${r.id}`) ?? {};
+    const ps = await this.participants(r.id);
+    const slots = r.proposed_slots ?? [];
+    const place = r.place ?? {};
+    const names = new Map(ps.map((p) => [p.user_id, p.name]));
+    let t = `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB \u2014 \u0441\u0432\u043E\u0434\u043A\u0430</b>
+
+<b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b> (\u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0441\u043F\u0438\u0441\u043E\u043A \u2014 \u0435\u0441\u043B\u0438 \u043A\u0442\u043E-\u0442\u043E \u043F\u0435\u0440\u0435\u0434\u0443\u043C\u0430\u043B, \u043F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0432 \u043E\u043F\u0440\u043E\u0441\u0435):
+${this.peopleLine(ps)}
+`;
+    if (an.noData?.length) t += `<i>\u041D\u0435 \u043D\u0430\u0448\u043B\u0430, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0433\u0443\u0442: ${an.noData.map(esc).join(", ")} \u2014 \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0438 \u0441\u043D\u043E\u0432\u0430 /collect.</i>
+`;
+    if (an.noneWeek?.length) t += `<i>\u041D\u0430 \u044D\u0442\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435 \u043D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${an.noneWeek.map(esc).join(", ")}.</i>
+`;
+    t += `
+<b>\u{1F5D3} \u0412\u0440\u0435\u043C\u044F</b>${r.picked_slot ? "" : ` (${fmtDur(m.duration_min)})`}
+`;
+    if (r.picked_slot) t += `\u2705 ${slotText(r.created_at, r.picked_slot, true)}
+`;
+    else if (!slots.length) t += `\u041F\u043E\u043A\u0430 \u043D\u0435 \u0438\u0437 \u0447\u0435\u0433\u043E \u0432\u044B\u0431\u0440\u0430\u0442\u044C: \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442\u0435, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \u0438 \u0441\u043D\u043E\u0432\u0430 /collect.
+`;
+    else t += slots.map((s, i) => {
+      const who = s.who.length === s.total ? "\u043F\u043E\u0434\u0445\u043E\u0434\u0438\u0442 \u0432\u0441\u0435\u043C" : `\u043F\u043E\u0434\u0445\u043E\u0434\u0438\u0442 ${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}`;
+      return `${i === 0 ? "\u2B50" : `${i + 1}.`} ${slotText(r.created_at, s)} \u2014 ${who}`;
+    }).join("\n") + "\n";
+    t += `
+<b>\u{1F4CD} \u041C\u0435\u0441\u0442\u043E</b>
+`;
+    const st = Object.values(place.stations ?? {});
+    if (place.chosen && place.chosen !== "none") t += `\u2705 ${esc(place.chosen_name ?? "")}
+`;
+    else if (place.chosen === "none") t += `\u0420\u0435\u0448\u0438\u0442\u0435 \u0441\u0430\u043C\u0438 \u{1F642}
+`;
+    else {
+      if (st.length) t += `\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442: ${st.map((x) => `${esc(x.name)} \u2014 ${esc(x.station)}`).join(", ")}${place.center ? ` \u2192 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u043E\u043A\u043E\u043B\u043E \u043C. ${esc(place.center)}` : ""}
+`;
+      if (place.mentioned?.length) t += `\u0412 \u0447\u0430\u0442\u0435 \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438: ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` (${esc(x.by)})` : ""}`).join(", ")}
+`;
+      if (place.format || place.vibe) t += `\u0424\u043E\u0440\u043C\u0430\u0442: ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" \xB7 ")}
+`;
+      if (!st.length && !place.mentioned?.length) t += `\u041E \u043C\u0435\u0441\u0442\u0435 \u0435\u0449\u0451 \u043D\u0435 \u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB \u0438\u043B\u0438 \u0441\u0440\u0430\u0437\u0443 \u043F\u043E\u0441\u043C\u043E\u0442\u0440\u0438\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443.
+`;
+    }
+    if (an.via === "llm") t += `
+<i>\u0421\u0432\u043E\u0434\u043A\u0443 \u043F\u043E\u043C\u043E\u0433\u043B\u0430 \u0441\u043E\u0431\u0440\u0430\u0442\u044C \u043D\u0435\u0439\u0440\u043E\u0441\u0435\u0442\u044C \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435, \u0432\u0441\u0451 \u043B\u0438 \u0432\u0435\u0440\u043D\u043E.</i>`;
+    return t;
+  }
+  async summaryKb(roundId) {
+    const { r } = await this.roundCtx(roundId);
+    const place = r.place ?? {};
+    const slots = r.proposed_slots ?? [];
+    const rows = [];
+    if (!r.picked_slot && slots.length) rows.push(slots.map((s, i) => [`${i === 0 ? "\u2B50 " : ""}${DAY_SHORT[s.dow]} ${fmtTime(s.start)}`, `ts:${r.id}:${i}`]));
+    if (!place.chosen) {
+      const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
+      rows.push([[`\u{1F4CD} \u041C\u0435\u0441\u0442\u0430${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], has ? ["\u{1F91D} \u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438", `pn:${r.id}`] : ["\u{1F4AC} \u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E", `pd:${r.id}`]]);
+    }
+    rows.push([["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F", `rs:${r.id}`]]);
+    return this.kb(rows);
+  }
+  async renderSummary(roundId) {
+    const { r, m } = await this.roundCtx(roundId);
+    if (r.summary_message_id) await this.edit(m.chat_id, r.summary_message_id, await this.summaryText(r.id), await this.summaryKb(r.id));
+  }
+  // ---------- места: карусель ----------
+  stationsCache = null;
+  async stations() {
+    if (this.stationsCache) return this.stationsCache;
+    let rows = await this.sql`select name, lat, lng from stations`;
+    if (!rows.length) {
+      rows = await (this.env.loadStations ?? (() => fetchMoscowStations()))();
+      for (const s of rows) await this.sql`insert into stations (name, lat, lng) values (${s.name}, ${s.lat}, ${s.lng}) on conflict (name) do nothing`;
+    }
+    this.stationsCache = rows;
+    return rows;
+  }
+  async showCarousel(roundId, index, messageId) {
+    const { r, m } = await this.roundCtx(roundId);
+    const place = r.place ?? {};
+    let ids = place.ranked ?? [];
+    if (!ids.length) {
+      const venues = await this.sql`select * from venues where is_active and city = 'Москва'`;
+      ids = rankVenues(venues, await this.stations(), midpoint([]), place.format ?? void 0, place.vibe ?? void 0).map((x) => x.venue.id).slice(0, 12);
+      place.ranked = ids;
+      await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+    }
+    if (!ids.length) throw new UserError("\u0412 \u043C\u043E\u0435\u0439 \u0431\u0430\u0437\u0435 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043C\u0435\u0441\u0442 \u{1F615}");
+    const i = (index % ids.length + ids.length) % ids.length;
+    const [v] = await this.sql`select * from venues where id = ${ids[i]}`;
+    const by = (place.mentioned ?? []).find((x) => x.id === v.id)?.by;
+    const km = place.km?.[v.id];
+    const text = `\u{1F4CD} <b>${i + 1}/${ids.length} \xB7 ${esc(v.name)}</b>
+\u043C. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` + (km != null && place.center ? ` \xB7 ~${String(km).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u044B` : "") + `
+` + (by ? `\u{1F4AC} \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B(\u0430) \u0432 \u0447\u0430\u0442\u0435: ${esc(by)}
+` : "") + `<i>${esc(v.description)}</i>
+${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")}
+<a href="${yandexMapsUrl(v)}">\u042F\u043D\u0434\u0435\u043A\u0441.\u041A\u0430\u0440\u0442\u044B</a> \xB7 <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a>`;
+    const kb = { reply_markup: { inline_keyboard: [
+      [{ text: "\u25C0\uFE0F", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "\u25B6\uFE0F", callback_data: `vc:${r.id}:${i + 1}` }],
+      [{ text: "\u2705 \u0412\u044B\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E", callback_data: `vp:${r.id}:${v.id}` }],
+      ...this.env.placesUrl ? [[{ text: "\u{1F310} \u0412\u0441\u0435 \u043D\u0430\u0448\u0438 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0438", url: this.env.placesUrl }]] : []
+    ] } };
+    if (messageId) return this.edit(m.chat_id, messageId, text, kb);
+    const prev = await this.session(`car:${r.id}`);
+    if (prev?.id) await this.del(m.chat_id, prev.id);
+    const sent = await this.sendTemp(m.chat_id, r.id, text, kb);
+    await this.setSession(`car:${r.id}`, { id: sent.message_id });
+    return sent;
   }
   // ---------- кнопки ----------
   // deno-lint-ignore no-explicit-any
@@ -941,380 +998,258 @@ ${esc(m.organizer_name)}, \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043
     const from = cb.from;
     const chatId = cb.message?.chat?.id;
     const msgId = cb.message?.message_id;
-    const [kind, a, b, c] = data.split(":");
+    const [kind, a, b] = data.split(":");
+    if (kind === "noop") return this.answer(cb.id);
+    const ctx = a && a.length === 36 ? await this.roundCtx(a).catch(() => null) : null;
+    if (!ctx) return this.answer(cb.id, "\u042D\u0442\u043E \u0443\u0436\u0435 \u043D\u0435\u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u043E", false);
+    const { r, m } = ctx;
+    const ps = await this.participants(r.id);
+    const isMember = from.id === m.organizer_id || ps.some((p) => p.user_id === from.id && p.status !== "no");
     switch (kind) {
-      case "w": {
-        const [m] = await this.sql`select * from meetings where id = ${a}`;
-        if (!m) return this.answer(cb.id, "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430");
-        if (m.organizer_id !== from.id) return this.answer(cb.id, "\u041D\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u0435\u0442 \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440", true);
-        if (m.status !== "draft") return this.answer(cb.id, "\u0423\u0436\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u043E \u{1F44D}");
-        await this.sql`update meetings set recurrence = ${b} where id = ${a}`;
-        await this.edit(
-          chatId,
-          msgId,
-          `\xAB${esc(m.title)}\xBB \u2014 ${b === "weekly" ? "\u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E" : "\u043E\u0434\u0438\u043D \u0440\u0430\u0437"}. \u0421\u043A\u043E\u043B\u044C\u043A\u043E \u0434\u043B\u0438\u0442\u0441\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430?`,
-          this.kb([[["1 \u0447\u0430\u0441", `dur:${a}:60`], ["1,5 \u0447\u0430\u0441\u0430", `dur:${a}:90`], ["2 \u0447\u0430\u0441\u0430", `dur:${a}:120`], ["3 \u0447\u0430\u0441\u0430", `dur:${a}:180`]]])
-        );
-        return this.answer(cb.id);
-      }
-      case "dur": {
-        const [m] = await this.sql`select * from meetings where id = ${a}`;
-        if (!m) return this.answer(cb.id, "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430");
-        if (m.organizer_id !== from.id) return this.answer(cb.id, "\u041D\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u0435\u0442 \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440", true);
-        if (m.status !== "draft") return this.answer(cb.id, "\u0423\u0436\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E \u{1F44D}");
-        const [upd] = await this.sql`update meetings set duration_min = ${Number(b)}, status = 'active' where id = ${a} and status = 'draft' returning *`;
-        if (!upd) return this.answer(cb.id, "\u0423\u0436\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E \u{1F44D}");
-        await this.edit(chatId, msgId, `\u2705 \u0412\u0441\u0442\u0440\u0435\u0447\u0430 \xAB${esc(m.title)}\xBB \u0441\u043E\u0437\u0434\u0430\u043D\u0430: ${m.recurrence === "weekly" ? "\u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E" : "\u043E\u0434\u0438\u043D \u0440\u0430\u0437"}, ${fmtDur(Number(b))}. \u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u2014 ${esc(m.organizer_name)}.`);
-        await this.event("meeting_created", { chat: chatId, meeting: m.id, user: from.id, test: m.is_test, props: { recurrence: m.recurrence, duration: Number(b) } });
-        await this.createRound(upd, 1);
-        return this.answer(cb.id);
-      }
-      case "y": {
-        const [resp] = await this.sql`select * from responses where id = ${a}`;
-        if (!resp) return this.answer(cb.id, "\u041E\u0442\u0432\u0435\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D");
-        if (resp.user_id !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u043E\u0442\u0432\u0435\u0442 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u{1F642}", true);
-        if (resp.confirmed) return this.answer(cb.id, "\u0423\u0436\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E \u{1F44D}");
-        const { r, m } = await this.roundCtx(resp.round_id);
-        if (r.status !== "collecting") return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0443\u0436\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043E, \u043E\u043F\u0440\u043E\u0441 \u0437\u0430\u043A\u0440\u044B\u0442", true);
-        await this.sql`update responses set confirmed = true, updated_at = ${this.now()} where id = ${a} and not confirmed`;
-        await this.event("parse_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via: resp.via, attempts: resp.attempts } });
-        await this.edit(chatId, msgId, `\u2705 ${esc(resp.user_name)}: ${esc(describe(resp.parsed))} \u2014 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E.`);
-        await this.answer(cb.id, "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E");
-        return this.checkAllAnswered(r, m);
-      }
-      case "e": {
-        const [resp] = await this.sql`select * from responses where id = ${a}`;
-        if (!resp) return this.answer(cb.id, "\u041E\u0442\u0432\u0435\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D");
-        if (resp.user_id !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u043E\u0442\u0432\u0435\u0442 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u{1F642}", true);
-        const { r } = await this.roundCtx(resp.round_id);
-        await this.sql`update responses set confirmed = false, updated_at = ${this.now()} where id = ${a}`;
-        await this.event("parse_corrected", { chat: chatId, round: r.id, meeting: r.meeting_id, user: from.id, test: r.is_test });
-        await this.edit(chatId, msgId, `\u270F\uFE0F ${esc(resp.user_name)} \u0438\u0441\u043F\u0440\u0430\u0432\u043B\u044F\u0435\u0442 \u043E\u0442\u0432\u0435\u0442.`);
-        const sent = await this.send(
-          chatId,
-          `${mention(from.id, resp.user_name)}, \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0437\u0430\u043D\u043E\u0432\u043E, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E \u2014 \u043E\u0442\u0432\u0435\u0442\u043E\u043C \u043D\u0430 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435.`,
-          { reply_markup: { force_reply: true, selective: true, input_field_placeholder: "\u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440: \u0441\u0440 \u043F\u043E\u0441\u043B\u0435 18" }, ...{} }
-        );
-        await this.setSession(`p:${chatId}:${sent.message_id}`, { kind: "answer", round: r.id });
-        return this.answer(cb.id);
-      }
-      case "n": {
-        const { r, m } = await this.roundCtx(a);
-        if (r.status !== "collecting") return this.answer(cb.id, "\u041E\u043F\u0440\u043E\u0441 \u0443\u0436\u0435 \u0437\u0430\u043A\u0440\u044B\u0442", true);
-        await this.saveDirect(r, m, from, { days: {}, noneThisWeek: true }, "buttons", "\u043D\u0435 \u0441\u043C\u043E\u0433\u0443");
-        return this.answer(cb.id, "\u0417\u0430\u043F\u0438\u0441\u0430\u043B\u0430: \u043D\u0430 \u044D\u0442\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435 \u043D\u0435 \u0441\u043C\u043E\u0436\u0435\u0442\u0435");
-      }
-      case "g": {
-        const { r } = await this.roundCtx(a);
-        if (r.status !== "collecting") return this.answer(cb.id, "\u041E\u043F\u0440\u043E\u0441 \u0443\u0436\u0435 \u0437\u0430\u043A\u0440\u044B\u0442", true);
-        const key = `grid:${r.id}:${from.id}`;
-        await this.setSession(key, { sel: [] });
-        await this.send(chatId, `${mention(from.id, nameOf(from))}, \u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0413\u043E\u0442\u043E\u0432\u043E\xBB:`, this.gridKb(r, from.id, []));
-        return this.answer(cb.id);
-      }
-      case "t": {
-        const uid = Number(b);
-        if (uid !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u0432\u044B\u0431\u043E\u0440 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438\xBB \u0443 \u043F\u0440\u0438\u0433\u043B\u0430\u0448\u0435\u043D\u0438\u044F", true);
-        const { r } = await this.roundCtx(a);
-        const key = `grid:${r.id}:${uid}`;
-        const s = await this.session(key) ?? { sel: [] };
-        s.sel = s.sel.includes(c) ? s.sel.filter((x) => x !== c) : [...s.sel, c];
-        await this.setSession(key, s);
-        await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.gridKb(r, uid, s.sel) }).catch(() => null);
-        return this.answer(cb.id);
-      }
-      case "td": {
-        const uid = Number(b);
-        if (uid !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u0432\u044B\u0431\u043E\u0440 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430", true);
-        const { r, m } = await this.roundCtx(a);
-        if (r.status !== "collecting") return this.answer(cb.id, "\u041E\u043F\u0440\u043E\u0441 \u0443\u0436\u0435 \u0437\u0430\u043A\u0440\u044B\u0442", true);
-        const s = await this.session(`grid:${r.id}:${uid}`) ?? { sel: [] };
-        if (!s.sel.length) return this.answer(cb.id, "\u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043E\u0442\u043C\u0435\u0447\u0435\u043D\u043E. \u0415\u0441\u043B\u0438 \u043D\u0435 \u0441\u043C\u043E\u0436\u0435\u0442\u0435 \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041D\u0435 \u0441\u043C\u043E\u0433\u0443\xBB \u043F\u043E\u0434 \u043F\u0440\u0438\u0433\u043B\u0430\u0448\u0435\u043D\u0438\u0435\u043C.", true);
-        const days = {};
-        for (const cell of s.sel) {
-          const d = Number(cell[0]);
-          const p = PARTS[cell[1]];
-          days[d] = mergeIntervals([...days[d] || [], [p[1][0], p[1][1]]]);
-        }
-        const parsed = { days };
-        await this.saveDirect(r, m, from, parsed, "buttons", s.sel.join(","));
-        await this.dropSession(`grid:${r.id}:${uid}`);
-        await this.edit(chatId, msgId, `\u2705 ${esc(nameOf(from))}: ${esc(describe(parsed))} \u2014 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E.`);
-        return this.answer(cb.id, "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E");
-      }
-      case "s":
+      case "co":
+        await this.answer(cb.id, "\u0421\u043E\u0431\u0438\u0440\u0430\u044E\u2026");
+        return this.collect(chatId, from);
+      case "vc":
         await this.answer(cb.id);
-        return this.proposeSlots(a, from.id);
-      case "c": {
-        const { r, m } = await this.roundCtx(a);
-        if (m.organizer_id !== from.id) return this.answer(cb.id, "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F \u043C\u043E\u0436\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440", true);
-        if (r.status === "confirmed") return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0443\u0436\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E \u{1F44D}");
-        if (r.status !== "collecting") return this.answer(cb.id, "\u041E\u043F\u0440\u043E\u0441 \u0443\u0436\u0435 \u0437\u0430\u043A\u0440\u044B\u0442", true);
-        const slot = r.proposed_slots?.[Number(b)];
-        if (!slot) return this.answer(cb.id, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D, \u043F\u043E\u0434\u0431\u0435\u0440\u0438\u0442\u0435 \u0432\u0440\u0435\u043C\u044F \u0437\u0430\u043D\u043E\u0432\u043E", true);
-        const [upd] = await this.sql`update rounds set status = 'confirmed', confirmed_slot = ${this.sql.json(slot)}, confirmed_at = ${this.now()}
-          where id = ${r.id} and status = 'collecting' returning *`;
-        if (!upd) return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0443\u0436\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E \u{1F44D}");
-        await this.event("slot_confirmed", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { slot } });
-        await this.edit(chatId, msgId, `\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u0432\u044B\u0431\u0440\u0430\u043B: <b>${slotText(r.created_at, slot)}</b>`);
-        await this.answer(cb.id, "\u0413\u043E\u0442\u043E\u0432\u043E!");
-        return this.postCard(upd, m);
+        return this.showCarousel(r.id, Number(b), msgId === r.summary_message_id ? null : msgId);
+      case "pd": {
+        await this.answer(cb.id);
+        const place = r.place ?? {};
+        return this.sendTemp(
+          chatId,
+          r.id,
+          `\u{1F4CD} <b>\u0413\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F?</b>
+\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043E\u0442 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C, \u0438\u043B\u0438 \u043A\u0438\u043D\u044C\u0442\u0435 \u043C\u0435\u0441\u0442\u043E, \u043A\u043E\u0442\u043E\u0440\u043E\u0435 \u043D\u0440\u0430\u0432\u0438\u0442\u0441\u044F. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443 \u2014 \u043A\u043E\u0433\u0434\u0430 \u043E\u0431\u0441\u0443\u0434\u0438\u0442\u0435, /collect, \u0438 \u044F \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B.`,
+          this.formatKb(r.id, place)
+        );
       }
-      case "pu": {
-        const s = await this.session(`pu:${a}`);
-        if (!s) return this.answer(cb.id, "\u0423\u0436\u0435 \u043E\u0431\u0440\u0430\u0431\u043E\u0442\u0430\u043D\u043E \u{1F44D}");
-        if (s.user !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u043E\u0442\u0432\u0435\u0442 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u{1F642}", true);
-        const { r, m } = await this.roundCtx(s.round);
-        if (r.status !== "collecting") return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0443\u0436\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043E, \u043E\u043F\u0440\u043E\u0441 \u0437\u0430\u043A\u0440\u044B\u0442", true);
-        await this.sql`insert into responses (round_id, user_id, user_name, raw_text, parsed, via, confirmed, is_test, created_at, updated_at)
-          values (${r.id}, ${from.id}, ${s.name}, ${s.raw}, ${this.sql.json(s.parsed)}, ${s.via}, true, ${r.is_test}, ${this.now()}, ${this.now()})
-          on conflict (round_id, user_id) do update set parsed = excluded.parsed, raw_text = excluded.raw_text,
-            confirmed = true, user_name = excluded.user_name, updated_at = excluded.updated_at`;
-        await this.dropSession(`pu:${a}`);
-        await this.event("parse_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via: s.via, ambient: true } });
-        await this.edit(chatId, msgId, `\u2705 ${esc(s.name)}: ${esc(describe(s.parsed))} \u2014 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E.`);
-        await this.answer(cb.id, "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E");
-        return this.checkAllAnswered(r, m);
-      }
-      case "px": {
-        const s = await this.session(`pu:${a}`);
-        if (s && s.user !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u043E\u0442\u0432\u0435\u0442 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u{1F642}", true);
-        await this.dropSession(`pu:${a}`);
-        if (s) await this.event("parse_rejected", { chat: chatId, round: s.round, user: from.id });
-        await this.edit(chatId, msgId, "\u0425\u043E\u0440\u043E\u0448\u043E, \u043D\u0435 \u0437\u0430\u043F\u0438\u0441\u044B\u0432\u0430\u044E \u{1F44C}");
-        return this.answer(cb.id);
-      }
-      case "pc":
       case "pf":
       case "pv": {
-        const { r, m } = await this.roundCtx(a);
-        if (m.organizer_id !== from.id) return this.answer(cb.id, "\u042D\u0442\u043E \u0432\u044B\u0431\u0438\u0440\u0430\u0435\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440, \u0430 \u0432\u044B \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0441\u0432\u043E\u0451 \u043C\u0435\u0442\u0440\u043E \u{1F642}", true);
+        if (!isMember) return this.answer(cb.id, "\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB", true);
         const place = r.place ?? {};
-        if (kind === "pc") place.city = b;
         if (kind === "pf") place.format = place.format === b ? null : b;
-        if (kind === "pv") place.vibe = place.vibe === b ? null : b;
+        else place.vibe = place.vibe === b ? null : b;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        await this.renderPlacePrompt(r.id);
+        await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
         return this.answer(cb.id);
       }
-      case "pp":
-      case "pm":
-        await this.answer(cb.id);
-        return this.proposePlaces(a, from.id, kind === "pm");
-      case "pk": {
-        const { r, m } = await this.roundCtx(a);
-        if (m.organizer_id !== from.id) return this.answer(cb.id, "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043C\u0435\u0441\u0442\u043E \u043C\u043E\u0436\u0435\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440", true);
-        const [v] = await this.sql`select * from venues where id = ${Number(b)}`;
-        if (!v) return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E", true);
+      case "ts": {
+        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0442\u0435, \u043A\u0442\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
+        const slot = r.proposed_slots?.[Number(b)];
+        if (!slot) return this.answer(cb.id, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442\u0430 \u0443\u0436\u0435 \u043D\u0435\u0442 \u2014 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0432\u043E\u0434\u043A\u0443", true);
+        await this.sql`update rounds set picked_slot = ${this.sql.json(slot)} where id = ${r.id}`;
+        await this.event("slot_picked", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { slot } });
+        if ((r.place ?? {}).chosen) return this.finalize(r.id, from);
+        await this.renderSummary(r.id);
+        return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0432\u044B\u0431\u0440\u0430\u043D\u043E \u2705 \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u043C\u0435\u0441\u0442\u043E \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \xAB\u041C\u0435\u0441\u0442\u0430\xBB \u0438\u043B\u0438 \xAB\u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438\xBB.", true);
+      }
+      case "vp":
+      case "pn": {
+        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0442\u0435, \u043A\u0442\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
         const place = r.place ?? {};
-        place.chosen = v.id;
-        place.stage = "chosen";
-        place.votes = {};
-        const sent = await this.send(m.chat_id, this.placeVoteText(v, place), this.kb([[["\u{1F44D} \u0423\u0434\u043E\u0431\u043D\u043E", `vy:${r.id}`], ["\u{1F645} \u041D\u0435\u0443\u0434\u043E\u0431\u043D\u043E", `vn:${r.id}`]]]));
-        place.vote_msg = sent.message_id;
-        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        await this.event("place_confirmed", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { venue: v.name } });
-        if (place.card_id) {
-          const slot = r.confirmed_slot;
-          await this.edit(m.chat_id, place.card_id, this.cardText(r, m, slot, await this.cardPeople(r, slot)) + `
-\u{1F4CD} ${esc(v.name)}, \u043C. ${esc(v.metro)}`);
+        if (kind === "pn") {
+          place.chosen = "none";
+          place.chosen_name = null;
+        } else {
+          const [v] = await this.sql`select * from venues where id = ${Number(b)}`;
+          if (!v) return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E", true);
+          place.chosen = v.id;
+          place.chosen_name = `${v.name}, \u043C. ${v.metro}`;
+          place.chosen_url = yandexMapsUrl(v);
         }
-        await this.edit(chatId, msgId, `\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u0432\u044B\u0431\u0440\u0430\u043B \u043C\u0435\u0441\u0442\u043E: <b>${esc(v.name)}</b>`);
-        return this.answer(cb.id, "\u0413\u043E\u0442\u043E\u0432\u043E!");
-      }
-      case "vy":
-      case "vn": {
-        const { r, m } = await this.roundCtx(a);
-        const place = r.place ?? {};
-        if (!place.chosen) return this.answer(cb.id);
-        place.votes = { ...place.votes ?? {}, [from.id]: { name: nameOf(from), ok: kind === "vy" } };
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        const [v] = await this.sql`select * from venues where id = ${place.chosen}`;
-        const anyNo = Object.values(place.votes).some((x) => !x.ok);
-        const rows = [[["\u{1F44D} \u0423\u0434\u043E\u0431\u043D\u043E", `vy:${r.id}`], ["\u{1F645} \u041D\u0435\u0443\u0434\u043E\u0431\u043D\u043E", `vn:${r.id}`]]];
-        if (anyNo) rows.push([["\u{1F504} \u0414\u0440\u0443\u0433\u043E\u0435 \u043C\u0435\u0441\u0442\u043E (\u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440)", `pm:${r.id}`]]);
-        await this.edit(chatId, msgId, this.placeVoteText(v, place), this.kb(rows));
-        await this.event(kind === "vy" ? "place_vote_ok" : "place_vote_no", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test });
-        return this.answer(cb.id, kind === "vy" ? "\u041E\u0442\u043B\u0438\u0447\u043D\u043E!" : "\u0417\u0430\u043F\u0438\u0441\u0430\u043B\u0430 \u2014 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u043C\u043E\u0436\u0435\u0442 \u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0434\u0440\u0443\u0433\u043E\u0435 \u043C\u0435\u0441\u0442\u043E");
+        await this.event("place_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { place: place.chosen_name ?? "\u0441\u0430\u043C\u0438" } });
+        if (msgId !== r.summary_message_id && kind === "vp") await this.del(chatId, msgId);
+        if (r.picked_slot) return this.finalize(r.id, from);
+        await this.renderSummary(r.id);
+        return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043E \u2705 \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F \u0432 \u0441\u0432\u043E\u0434\u043A\u0435.", true);
       }
-      case "x":
+      case "rs":
         await this.answer(cb.id);
-        return this.stopMeeting(a, from.id, chatId);
+        return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
+      case "rn": {
+        const days = Number(b);
+        await this.sql`update rounds set remind_every_days = ${days} where id = ${r.id}`;
+        await this.sql`update chats set remind_every_days = ${days} where id = ${m.chat_id}`;
+        const [nr] = await this.sql`select * from rounds where id = ${r.id}`;
+        await this.edit(chatId, msgId, this.remindText(nr), this.remindKb(nr));
+        return this.answer(cb.id, "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E");
+      }
+      case "rd": {
+        await this.sql`update rounds set day_reminder = ${b}, day_reminded_at = null where id = ${r.id}`;
+        await this.sql`update chats set day_reminder = ${b} where id = ${m.chat_id}`;
+        const [nr] = await this.sql`select * from rounds where id = ${r.id}`;
+        if (msgId === nr.place?.card_id) await this.edit(chatId, msgId, await this.cardText(nr.id), this.cardKb(nr));
+        else await this.edit(chatId, msgId, this.remindText(nr), this.remindKb(nr));
+        return this.answer(cb.id, "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E");
+      }
+      case "rw": {
+        const weekly = m.recurrence !== "weekly";
+        await this.sql`update meetings set recurrence = ${weekly ? "weekly" : "once"}, status = ${weekly ? "active" : "done"} where id = ${m.id}`;
+        await this.sql`update rounds set next_round_at = ${weekly && r.event_at ? addDays(new Date(r.event_at), 1) : null} where id = ${r.id}`;
+        const [nr] = await this.sql`select * from rounds where id = ${r.id}`;
+        await this.edit(chatId, msgId, await this.cardText(nr.id), this.cardKb(nr));
+        return this.answer(cb.id, weekly ? "\u0427\u0435\u0440\u0435\u0437 \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0430\u043C\u0430 \u043D\u0430\u0447\u043D\u0443 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043D\u043E\u0432\u043E \u{1F501}" : "\u041F\u043E\u0432\u0442\u043E\u0440 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D");
+      }
     }
     return this.answer(cb.id);
   }
-  gridKb(r, uid, sel) {
-    const rows = windowDows(r.created_at).map((d) => {
-      const date = dateForDow(r.created_at, d);
-      return Object.entries(PARTS).map(([p, [label]]) => {
-        const on = sel.includes(`${d}${p}`);
-        return [`${on ? "\u2705 " : ""}${DAY_SHORT[d]} ${msk(date).d} ${label}`, `t:${r.id}:${uid}:${d}${p}`];
-      });
-    });
-    rows.push([["\u0413\u043E\u0442\u043E\u0432\u043E", `td:${r.id}:${uid}`]]);
-    return this.kb(rows);
+  formatKb(roundId, place) {
+    const mark = (on, t) => (on ? "\u2713 " : "") + t;
+    return this.kb([
+      Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`]),
+      Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`]),
+      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`])
+    ]);
+  }
+  // ---------- напоминания ----------
+  // deno-lint-ignore no-explicit-any
+  remindText(r) {
+    const every = r.remind_every_days === 0 ? "\u043D\u0435 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E" : r.remind_every_days === 1 ? "\u0440\u0430\u0437 \u0432 \u0434\u0435\u043D\u044C" : `\u0440\u0430\u0437 \u0432 ${r.remind_every_days} \u0434\u043D\u044F`;
+    const day = { morning: "\u0443\u0442\u0440\u043E\u043C \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", day_before: "\u0437\u0430 \u0434\u0435\u043D\u044C, \u0432\u0435\u0447\u0435\u0440\u043E\u043C", "2h": "\u0437\u0430 2 \u0447\u0430\u0441\u0430", off: "\u043D\u0435 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E" }[r.day_reminder];
+    return `\u{1F514} <b>\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F</b>
+\u041F\u043E\u043A\u0430 \u043D\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438\u0441\u044C: <b>${every}</b> (\u0432 ${r.remind_hour ?? 12}:00)
+\u041E \u0441\u0430\u043C\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0435: <b>${day}</b>`;
   }
   // deno-lint-ignore no-explicit-any
-  async saveDirect(r, m, from, parsed, via, raw) {
-    const name = nameOf(from);
-    await this.sql`insert into responses (round_id, user_id, user_name, raw_text, parsed, via, confirmed, is_test, created_at, updated_at)
-      values (${r.id}, ${from.id}, ${name}, ${raw}, ${this.sql.json(parsed)}, ${via}, true, ${r.is_test}, ${this.now()}, ${this.now()})
-      on conflict (round_id, user_id) do update set parsed = excluded.parsed, via = excluded.via, raw_text = excluded.raw_text,
-        confirmed = true, attempts = responses.attempts + 1, user_name = excluded.user_name, updated_at = excluded.updated_at`;
-    await this.event("response_received", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via } });
-    await this.event("parse_confirmed", { chat: m.chat_id, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { via } });
-    await this.checkAllAnswered(r, m);
+  remindKb(r) {
+    const mk = (on, t) => (on ? "\u2713 " : "") + t;
+    return this.kb([
+      [[mk(r.remind_every_days === 1, "\u041A\u0430\u0436\u0434\u044B\u0439 \u0434\u0435\u043D\u044C"), `rn:${r.id}:1`], [mk(r.remind_every_days === 2, "\u0420\u0430\u0437 \u0432 2 \u0434\u043D\u044F"), `rn:${r.id}:2`], [mk(r.remind_every_days === 0, "\u041D\u0435 \u043D\u0430\u0434\u043E"), `rn:${r.id}:0`]],
+      [[mk(r.day_reminder === "morning", "\u0423\u0442\u0440\u043E\u043C \u0432 \u0434\u0435\u043D\u044C"), `rd:${r.id}:morning`], [mk(r.day_reminder === "day_before", "\u0417\u0430 \u0434\u0435\u043D\u044C"), `rd:${r.id}:day_before`]],
+      [[mk(r.day_reminder === "2h", "\u0417\u0430 2 \u0447\u0430\u0441\u0430"), `rd:${r.id}:2h`], [mk(r.day_reminder === "off", "\u041E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u043D\u0435 \u043D\u0430\u0434\u043E"), `rd:${r.id}:off`]]
+    ]);
   }
-  /** Если ответили все известные участники (а их хотя бы двое) — подсказываем организатору */
+  // ---------- фиксация ----------
   // deno-lint-ignore no-explicit-any
-  async checkAllAnswered(r, m) {
-    const people = await this.participants(m.id, r.number);
-    const [{ n }] = await this.sql`select count(*)::int as n from responses where round_id = ${r.id} and confirmed`;
-    if (people.length >= 2 && n >= people.length && r.number > 1) {
-      await this.send(
-        m.chat_id,
-        `\u0412\u0441\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0438 \u{1F64C} ${mention(m.organizer_id, m.organizer_name)}, \u043C\u043E\u0436\u043D\u043E \u043F\u043E\u0434\u0431\u0438\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F.`,
-        this.kb([[["\u23F1 \u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F", `s:${r.id}`]]])
-      );
-    }
-  }
-  // ---------- статус, слоты, карточка ----------
-  async showStatus(chatId) {
-    const meetings = await this.sql`select * from meetings where chat_id = ${chatId} and status = 'active' order by created_at desc limit 3`;
-    if (!meetings.length) return this.send(chatId, "\u0410\u043A\u0442\u0438\u0432\u043D\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447 \u043D\u0435\u0442. \u0421\u043E\u0437\u0434\u0430\u0439\u0442\u0435: /new");
-    for (const m of meetings) {
-      const [r] = await this.sql`select * from rounds where meeting_id = ${m.id} order by number desc limit 1`;
-      if (!r) continue;
-      const answered = await this.sql`select user_id, user_name, parsed from responses where round_id = ${r.id} and confirmed order by updated_at`;
-      const people = await this.participants(m.id, r.number);
-      const waiting = people.filter((p) => !answered.some((a) => a.user_id === p.user_id));
-      const lines = answered.map((a) => `\u2022 ${esc(a.user_name)}: ${esc(describe(a.parsed))}`);
-      let text = `\u{1F4CB} <b>${esc(m.title)}</b>${m.recurrence === "weekly" ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${r.number}` : ""} \xB7 ` + (r.status === "confirmed" ? `\u2705 ${slotText(r.created_at, r.confirmed_slot)}` : r.status === "closed" ? "\u043E\u043F\u0440\u043E\u0441 \u0437\u0430\u043A\u0440\u044B\u0442" : "\u0438\u0434\u0451\u0442 \u043E\u043F\u0440\u043E\u0441") + `
-\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440: ${esc(m.organizer_name)}
-
-` + (lines.length ? `\u041E\u0442\u0432\u0435\u0442\u0438\u043B\u0438 (${lines.length}):
-${lines.join("\n")}` : "\u041F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B.") + (waiting.length ? `
-
-\u0415\u0449\u0451 \u0436\u0434\u0451\u043C: ${waiting.map((w) => esc(w.user_name)).join(", ")}` : "");
-      if (m.recurrence === "weekly" && r.next_round_at) text += `
-
-\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043E\u043F\u0440\u043E\u0441: ${dayLabel(r.next_round_at)}`;
-      const buttons = [];
-      if (r.status === "collecting") buttons.push(["\u23F1 \u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F", `s:${r.id}`]);
-      if (m.recurrence === "weekly") buttons.push(["\u23F9 \u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u043F\u043E\u0432\u0442\u043E\u0440", `x:${m.id}`]);
-      await this.send(chatId, text, buttons.length ? this.kb([buttons]) : {});
-    }
-  }
-  async proposeSlots(roundId, userId, auto = false) {
+  async finalize(roundId, from) {
     const { r, m } = await this.roundCtx(roundId);
-    if (m.organizer_id !== userId) throw new UserError(`\u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F \u043C\u043E\u0436\u0435\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u2014 ${m.organizer_name}.`);
-    if (r.status !== "collecting") throw new UserError("\u0412\u0440\u0435\u043C\u044F \u043F\u043E \u044D\u0442\u043E\u043C\u0443 \u043E\u043F\u0440\u043E\u0441\u0443 \u0443\u0436\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043E.");
-    const rows = await this.sql`select user_id, user_name, parsed from responses where round_id = ${r.id} and confirmed`;
-    if (!rows.length) throw new UserError("\u041F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B \u2014 \u043F\u043E\u0434\u0431\u0438\u0440\u0430\u0442\u044C \u043D\u0435 \u0438\u0437 \u0447\u0435\u0433\u043E.");
-    const people = rows.map((x) => ({ userId: x.user_id, name: x.user_name, parsed: x.parsed }));
-    let dows = windowDows(r.created_at);
-    if (msk(this.now()).dow === dows[0] && msk(this.now()).minutes > 17 * 60 && sameDay(this.now(), r.created_at)) dows = dows.slice(1);
-    const slots = findSlots(people, m.duration_min, dows, 3);
-    if (!slots.length) {
-      return this.send(m.chat_id, `\u041D\u0435 \u043D\u0430\u0448\u043B\u0430 \u043E\u0431\u0449\u0435\u0433\u043E \u0432\u0440\u0435\u043C\u0435\u043D\u0438 \u043D\u0430 ${fmtDur(m.duration_min)} \u{1F615} \u041F\u043E\u043F\u0440\u043E\u0441\u0438\u0442\u0435 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432 \u043D\u0430\u043F\u0438\u0441\u0430\u0442\u044C \u0431\u043E\u043B\u044C\u0448\u0435 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432 \u0438\u043B\u0438 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u0443\u044E \u0434\u043B\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u044C.`);
+    const slot = r.picked_slot;
+    const date = dateForDow(r.created_at, slot.dow);
+    const x = msk(date);
+    const eventAt = new Date(Date.UTC(x.y, x.m, x.d, 0, 0) + (slot.start - TZ_OFFSET_MIN) * 6e4);
+    const [upd] = await this.sql`update rounds set status = 'confirmed', confirmed_slot = ${this.sql.json(slot)}, confirmed_at = ${this.now()},
+      event_at = ${eventAt} where id = ${r.id} and status = 'collecting' returning *`;
+    if (!upd) return;
+    if (m.recurrence !== "weekly") await this.sql`update meetings set status = 'done' where id = ${m.id}`;
+    else await this.sql`update rounds set next_round_at = ${addDays(eventAt, 1)} where id = ${r.id}`;
+    await this.event("slot_confirmed", { chat: m.chat_id, meeting: m.id, round: r.id, user: from?.id, test: r.is_test, props: { slot, place: r.place?.chosen_name ?? null } });
+    if (r.summary_message_id) await this.del(m.chat_id, r.summary_message_id);
+    if (r.pin_message_id) {
+      await this.tg("unpinChatMessage", { chat_id: m.chat_id, message_id: r.pin_message_id }).catch(() => null);
+      await this.del(m.chat_id, r.pin_message_id);
     }
-    await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)} where id = ${r.id}`;
-    await this.event("slots_proposed", { chat: m.chat_id, meeting: m.id, round: r.id, user: userId, test: r.is_test, props: { count: slots.length } });
-    const nameById = new Map(people.map((p) => [p.userId, p.name]));
-    const lines = slots.map((s, i) => {
-      const who = s.who.length === s.total ? "\u043F\u043E\u0434\u0445\u043E\u0434\u0438\u0442 \u0432\u0441\u0435\u043C" : `\u043C\u043E\u0433\u0443\u0442 ${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(nameById.get(id))).join(", ")}`;
-      return `${i + 1}. <b>${slotText(r.created_at, s)}</b> \u2014 ${who}`;
-    });
-    const intro = auto ? `\u041E\u0442\u0432\u0435\u0442\u0438\u043B\u0438 \u0443\u0436\u0435 ${rows.length} \u2014 \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u044E \u0432\u0440\u0435\u043C\u044F, \u043D\u0435 \u0434\u043E\u0436\u0438\u0434\u0430\u044F\u0441\u044C \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0445 \u{1F64C}
-` : "";
-    await this.send(
-      m.chat_id,
-      `${intro}\u23F1 \u0412\u0430\u0440\u0438\u0430\u043D\u0442\u044B \u0434\u043B\u044F \xAB${esc(m.title)}\xBB (\u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0438 ${rows.length}):
-
-${lines.join("\n")}
-
-${mention(m.organizer_id, m.organizer_name)}, \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043E\u0434\u0438\u043D \u2014 \u0438\u043B\u0438 \u043F\u043E\u0434\u043E\u0436\u0434\u0438\u0442\u0435 \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0445 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 /slots \u043F\u043E\u0437\u0436\u0435.`,
-      this.kb([slots.map((s, i) => [`${i + 1}. ${DAY_SHORT[s.dow]} ${fmtTime(s.start)}`, `c:${r.id}:${i}`])])
-    );
+    if (r.poll_message_id) await this.tg("stopPoll", { chat_id: m.chat_id, message_id: r.poll_message_id }).catch(() => null);
+    await this.cleanup(m.chat_id, r.id);
+    await this.sql`delete from chat_log where round_id = ${r.id}`;
+    const [fresh] = await this.sql`select * from rounds where id = ${r.id}`;
+    const card = await this.send(m.chat_id, await this.cardText(r.id), this.cardKb(fresh));
+    fresh.place = { ...fresh.place ?? {}, card_id: card.message_id };
+    await this.sql`update rounds set place = ${this.sql.json(fresh.place)} where id = ${r.id}`;
+    await this.tg("pinChatMessage", { chat_id: m.chat_id, message_id: card.message_id, disable_notification: true }).catch(() => null);
   }
-  // deno-lint-ignore no-explicit-any
-  async cardPeople(r, slot) {
-    const rows = await this.sql`select user_id, user_name from responses where round_id = ${r.id} and confirmed`;
-    return {
-      going: rows.filter((x) => slot.who.includes(x.user_id)).map((x) => x.user_name),
-      notGoing: rows.filter((x) => !slot.who.includes(x.user_id)).map((x) => x.user_name)
-    };
-  }
-  // deno-lint-ignore no-explicit-any
-  cardText(r, m, slot, p) {
-    return `\u{1F389} <b>${esc(m.title)}</b> \u2014 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438\u0441\u044C!
+  async cardText(roundId) {
+    const { r, m } = await this.roundCtx(roundId);
+    const slot = r.confirmed_slot ?? r.picked_slot;
+    const ps = await this.participants(r.id);
+    const place = r.place ?? {};
+    const day = { morning: "\u0443\u0442\u0440\u043E\u043C \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", day_before: "\u043D\u0430\u043A\u0430\u043D\u0443\u043D\u0435 \u0432\u0435\u0447\u0435\u0440\u043E\u043C", "2h": "\u0437\u0430 2 \u0447\u0430\u0441\u0430", off: "\u043D\u0435 \u0431\u0443\u0434\u0443" }[r.day_reminder];
+    return `\u{1F389} <b>\xAB${esc(m.title)}\xBB \u2014 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438\u0441\u044C!</b>
 \u{1F5D3} ${slotText(r.created_at, slot, true)}
-\u{1F465} \u0418\u0434\u0443\u0442: ${p.going.map(esc).join(", ") || "\u2014"}` + (p.notGoing.length ? `
-\u{1F645} \u041D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${p.notGoing.map(esc).join(", ")}` : "") + (m.recurrence === "weekly" && r.next_round_at ? `
-\u{1F501} \u041D\u043E\u0432\u044B\u0439 \u043E\u043F\u0440\u043E\u0441 \u043F\u0440\u0438\u0448\u043B\u044E ${dayLabel(r.next_round_at)} \u0441\u0430\u043C.` : "");
+` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} ${esc(place.chosen_name)}${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043A\u0430\u0440\u0442\u0430</a>` : ""}
+` : "") + `\u{1F465} ${this.peopleLine(ps).replace(/\n/g, " \xB7 ")}
+
+\u{1F514} \u041D\u0430\u043F\u043E\u043C\u043D\u044E: ${day}.` + (m.recurrence === "weekly" ? `
+\u{1F501} \u0427\u0435\u0440\u0435\u0437 \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0430\u043C\u0430 \u043D\u0430\u0447\u043D\u0443 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043D\u043E\u0432\u043E.` : "");
   }
   // deno-lint-ignore no-explicit-any
-  async postCard(r, m) {
-    const slot = r.confirmed_slot;
-    const sent = await this.send(m.chat_id, this.cardText(r, m, slot, await this.cardPeople(r, slot)));
-    await this.tg("pinChatMessage", { chat_id: m.chat_id, message_id: sent.message_id, disable_notification: true }).catch(() => null);
-    await this.startPlace(r, m, sent.message_id);
+  cardKb(r) {
+    const mk = (on, t) => (on ? "\u2713 " : "") + t;
+    return this.kb([
+      [
+        [mk(r.day_reminder === "morning", "\u{1F514} \u0423\u0442\u0440\u043E\u043C"), `rd:${r.id}:morning`],
+        [mk(r.day_reminder === "day_before", "\u0417\u0430 \u0434\u0435\u043D\u044C"), `rd:${r.id}:day_before`],
+        [mk(r.day_reminder === "2h", "\u0417\u0430 2 \u0447"), `rd:${r.id}:2h`],
+        [mk(r.day_reminder === "off", "\u041D\u0435 \u043D\u0430\u0434\u043E"), `rd:${r.id}:off`]
+      ],
+      [[r.next_round_at ? "\u2713 \u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E" : "\u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E", `rw:${r.id}`]]
+    ]);
   }
-  async stopMeeting(meetingId, userId, chatId) {
-    const [m] = await this.sql`select * from meetings where id = ${meetingId}`;
-    if (!m) throw new UserError("\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430.");
-    if (m.organizer_id !== userId) throw new UserError(`\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u043F\u043E\u0432\u0442\u043E\u0440 \u043C\u043E\u0436\u0435\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u2014 ${m.organizer_name}.`);
-    if (m.status === "stopped") throw new UserError("\u041F\u043E\u0432\u0442\u043E\u0440 \u0443\u0436\u0435 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D.");
-    await this.sql`update meetings set status = 'stopped' where id = ${meetingId}`;
-    await this.sql`update rounds set next_round_at = null where meeting_id = ${meetingId}`;
-    await this.event("meeting_stopped", { chat: chatId, meeting: meetingId, user: userId, test: m.is_test });
-    await this.send(chatId, `\u23F9 \xAB${esc(m.title)}\xBB \u0431\u043E\u043B\u044C\u0448\u0435 \u043D\u0435 \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F. \u041D\u043E\u0432\u0443\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u043C\u043E\u0436\u043D\u043E \u0441\u043E\u0437\u0434\u0430\u0442\u044C \u0447\u0435\u0440\u0435\u0437 /new.`);
+  // deno-lint-ignore no-explicit-any
+  async roundCtx(roundId) {
+    const [r] = await this.sql`select * from rounds where id = ${roundId}`;
+    if (!r) throw new UserError("\u042D\u0442\u043E \u0443\u0436\u0435 \u043D\u0435\u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u043E.");
+    const [m] = await this.sql`select * from meetings where id = ${r.meeting_id}`;
+    return { r, m };
   }
   // ---------- по расписанию (каждые 10 минут) ----------
   async tick() {
     const now = this.now();
-    const done = { reminders: 0, rounds: 0 };
-    const due = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
-      where r.status = 'collecting' and m.status = 'active' and r.remind_at <= ${now} and r.reminded_at is null`;
-    for (const r of due) {
-      const [claimed] = await this.sql`update rounds set reminded_at = ${now} where id = ${r.id} and reminded_at is null returning id`;
+    const done = { nudges: 0, dayReminders: 0, rounds: 0 };
+    const h = msk(now).minutes / 60;
+    const open = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+      where r.status = 'collecting' and m.status = 'active' and r.remind_every_days > 0`;
+    for (const r of open) {
+      const every = r.is_test ? 5 * 6e4 : r.remind_every_days * 864e5 - 30 * 6e4;
+      const last = new Date(r.last_nudge_at ?? r.created_at).getTime();
+      if (now.getTime() - last < every) continue;
+      if (!r.is_test && h < (r.remind_hour ?? 12)) continue;
+      const [claimed] = await this.sql`update rounds set last_nudge_at = ${now} where id = ${r.id}
+        and (last_nudge_at is null or last_nudge_at = ${r.last_nudge_at}) returning id`;
       if (!claimed) continue;
-      const [m] = await this.sql`select * from meetings where id = ${r.meeting_id}`;
-      const answered = await this.sql`select user_id from responses where round_id = ${r.id} and confirmed`;
-      const people = await this.participants(m.id, r.number - 1);
-      const silent = people.filter((p) => !answered.some((a) => a.user_id === p.user_id));
-      const text = silent.length ? `\u23F0 \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E \u043F\u0440\u043E \xAB${esc(m.title)}\xBB: \u0436\u0434\u0451\u043C \u043E\u0442\u0432\u0435\u0442\u0430 \u043E\u0442 ${silent.map((s) => mention(s.user_id, s.user_name)).join(", ")}. \u041E\u0442\u0432\u0435\u0442\u044C\u0442\u0435 \u043D\u0430 \u043F\u0440\u0438\u0433\u043B\u0430\u0448\u0435\u043D\u0438\u0435 \u0432\u044B\u0448\u0435 \u{1F64C}` : `\u23F0 \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E \u043F\u0440\u043E \xAB${esc(m.title)}\xBB: \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0438 ${answered.length}. \u041A\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B \u2014 \u043E\u0442\u0432\u0435\u0442\u044C\u0442\u0435 \u043D\u0430 \u043F\u0440\u0438\u0433\u043B\u0430\u0448\u0435\u043D\u0438\u0435 \u0432\u044B\u0448\u0435 \u{1F64C}`;
-      await this.send(m.chat_id, text, r.invite_message_id ? { reply_to_message_id: r.invite_message_id, allow_sending_without_reply: true } : {}).catch(() => null);
-      await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { silent: silent.length, answered: answered.length } });
-      done.reminders++;
+      const { m } = await this.roundCtx(r.id);
+      const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
+      const prev = await this.session(`nudge:${r.id}`);
+      if (prev?.id) await this.del(m.chat_id, prev.id);
+      const sent = await this.sendTemp(
+        m.chat_id,
+        r.id,
+        `\u23F0 \u0412\u0441\u0442\u0440\u0435\u0447\u0430 \xAB${esc(m.title)}\xBB \u0435\u0449\u0451 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430. \u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0438\u0441\u044C: ${ps.length}.
+\u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443, \u044F \u0441\u043E\u0431\u0435\u0440\u0443 \u0441\u0432\u043E\u0434\u043A\u0443.`,
+        this.kb([[["\u{1F4CB} \u0421\u043E\u0431\u0440\u0430\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C", `rs:${r.id}`]]])
+      ).catch(() => null);
+      if (sent) await this.setSession(`nudge:${r.id}`, { id: sent.message_id });
+      await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "not_agreed" } });
+      done.nudges++;
     }
-    const autoH = this.env.autoSlotsAfterHours ?? 24;
-    const stale = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
-      where r.status = 'collecting' and m.status = 'active' and r.proposed_slots is null`;
-    for (const r of stale) {
-      const hours = r.is_test ? 0.15 : autoH;
-      if (now.getTime() - new Date(r.created_at).getTime() < hours * 36e5) continue;
-      const [{ n }] = await this.sql`select count(*)::int as n from responses where round_id = ${r.id} and confirmed`;
-      if (n < 2) continue;
-      const [m] = await this.sql`select * from meetings where id = ${r.meeting_id}`;
-      await this.proposeSlots(r.id, m.organizer_id, true).catch(() => null);
-      done.autoSlots = (done.autoSlots ?? 0) + 1;
+    const soon = await this.sql`select * from rounds where status = 'confirmed' and day_reminder <> 'off' and day_reminded_at is null
+      and event_at is not null and event_at > ${new Date(now.getTime() - 36e5)}`;
+    for (const r of soon) {
+      const ev = new Date(r.event_at);
+      const e = msk(ev);
+      const dayStartUtc = Date.UTC(e.y, e.m, e.d) - TZ_OFFSET_MIN * 6e4;
+      const due = r.day_reminder === "morning" ? Math.min(dayStartUtc + 10 * 36e5, ev.getTime() - 2 * 36e5) : r.day_reminder === "day_before" ? dayStartUtc - 6 * 36e5 : ev.getTime() - 2 * 36e5;
+      if (now.getTime() < due) continue;
+      const [claimed] = await this.sql`update rounds set day_reminded_at = ${now} where id = ${r.id} and day_reminded_at is null returning id`;
+      if (!claimed) continue;
+      const { m } = await this.roundCtx(r.id);
+      const ps = (await this.participants(r.id)).filter((p) => p.status === "going");
+      const when = sameDay(now, ev) ? "\u0421\u0435\u0433\u043E\u0434\u043D\u044F" : "\u0417\u0430\u0432\u0442\u0440\u0430";
+      const place = r.place ?? {};
+      await this.send(m.chat_id, `\u{1F514} ${when} \xAB${esc(m.title)}\xBB \u0432 ${fmtTime(r.confirmed_slot.start)}` + (place.chosen && place.chosen !== "none" ? `, ${esc(place.chosen_name)}${place.chosen_url ? ` (<a href="${place.chosen_url}">\u043A\u0430\u0440\u0442\u0430</a>)` : ""}` : "") + (ps.length ? `
+\u{1F465} ${ps.map((p) => mention(p.user_id, p.name)).join(", ")}` : ""));
+      await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "day_of", mode: r.day_reminder } });
+      done.dayReminders++;
     }
     const repeat = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
-      where m.status = 'active' and m.recurrence = 'weekly' and r.next_round_at <= ${now}
-        and not exists (select 1 from rounds r2 where r2.meeting_id = r.meeting_id and r2.number = r.number + 1)`;
+      where m.recurrence = 'weekly' and m.status = 'active' and r.next_round_at is not null and r.next_round_at <= ${now}`;
     for (const r of repeat) {
-      const [claimed] = await this.sql`update rounds set next_round_at = null,
-          status = case when status = 'collecting' then 'closed' else status end
-        where id = ${r.id} and next_round_at is not null returning id`;
+      const [claimed] = await this.sql`update rounds set next_round_at = null where id = ${r.id} and next_round_at is not null returning id`;
       if (!claimed) continue;
-      const [m] = await this.sql`select * from meetings where id = ${r.meeting_id}`;
-      await this.createRound(m, r.number + 1);
+      const { m } = await this.roundCtx(r.id);
+      if (await this.activeRound(m.chat_id)) continue;
+      await this.startPlan(m.chat_id, { id: m.organizer_id }, "", m);
       done.rounds++;
     }
     return done;
   }
 };
+function strongAvailability(text) {
+  const t = text.toLowerCase().replace(/ё/g, "\u0435");
+  if (/(комп|задани|дедлайн|поправ|сдать|сдач|допиш|доделa|отвечу|на связи)/.test(t)) return false;
+  if (/\?\s*$/.test(t)) return false;
+  return /(могу|смогу|не могу|удобно|свобод|получится|подходит|подойд|давайте|давай|занят|освобожусь|в самолете|не получится)/.test(t);
+}
 function fmtDur(min) {
   if (min % 60 === 0) return `${min / 60} \u0447`;
   return `${Math.floor(min / 60)},${min % 60 / 6} \u0447`.replace(/^0,/, "0,");
@@ -1323,41 +1258,64 @@ function sameDay(a, b) {
   const x = msk(a), y = msk(b);
   return x.y === y.y && x.m === y.m && x.d === y.d;
 }
-async function llmParse(text, llm, start) {
-  const ctx = start ? (() => {
-    const x = msk(start);
-    return `\u041E\u043F\u0440\u043E\u0441 \u043D\u0430\u0447\u0430\u0442: ${DAY_FULL[x.dow]}, ${x.d} ${MONTHS_FULL[x.m]}; \u043E\u043A\u043D\u043E \u2014 7 \u0434\u043D\u0435\u0439 \u0441 \u044D\u0442\u043E\u0439 \u0434\u0430\u0442\u044B. \u0412\u0440\u0435\u043C\u044F \u043C\u043E\u0441\u043A\u043E\u0432\u0441\u043A\u043E\u0435.`;
-  })() : "";
+async function llmCollect(llm, title, start, ps, log) {
+  const s = msk(start);
+  const lines = log.slice(-300).map((l) => `[${l.name} id=${l.user_id}] ${l.text.replace(/\s+/g, " ").slice(0, 400)}`).join("\n").slice(-15e3);
+  const sys = `\u0422\u044B \u043F\u043E\u043C\u043E\u0449\u043D\u0438\u043A \u0431\u043E\u0442\u0430, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u0434\u043E\u0433\u043E\u0432\u0430\u0440\u0438\u0432\u0430\u0435\u0442\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \xAB${title}\xBB. \u0422\u0435\u0431\u0435 \u0434\u0430\u044E\u0442 \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0443 \u0433\u0440\u0443\u043F\u043F\u044B \u0441 \u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u044F.
+\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 (id: \u0438\u043C\u044F): ${ps.map((p) => `${p.user_id}: ${p.name}`).join("; ")}.
+\u041E\u043A\u043D\u043E: 7 \u0434\u043D\u0435\u0439 \u043D\u0430\u0447\u0438\u043D\u0430\u044F \u0441 ${DAY_FULL[s.dow]}, ${s.d} ${MONTHS_FULL[s.m]}. \u0412\u0440\u0435\u043C\u044F \u043C\u043E\u0441\u043A\u043E\u0432\u0441\u043A\u043E\u0435. \u0414\u043D\u0438 \u043D\u0435\u0434\u0435\u043B\u0438: 1=\u043F\u043D \u2026 7=\u0432\u0441.
+\u0417\u0430\u0434\u0430\u0447\u0438:
+1) \u0414\u043B\u044F \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u0438, \u043A\u043E\u0433\u0434\u0430 \u043E\u043D \u041C\u041E\u0416\u0415\u0422 \u0432\u0441\u0442\u0440\u0435\u0442\u0438\u0442\u044C\u0441\u044F. \u0423\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u0432\u0441\u0435 \u0435\u0433\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F \u043F\u043E \u043F\u043E\u0440\u044F\u0434\u043A\u0443: \u043F\u043E\u0437\u0434\u043D\u0438\u0435 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u044F \u0432\u0430\u0436\u043D\u0435\u0435 \u0440\u0430\u043D\u043D\u0438\u0445; \xAB\u043D\u0435 \u043C\u043E\u0433\u0443 / \u0437\u0430\u043D\u044F\u0442 / \u0431\u0443\u0434\u0443 \u0432 \u0441\u0430\u043C\u043E\u043B\u0451\u0442\u0435 \u0441 X \u0434\u043E Y\xBB \u2014 \u0438\u0441\u043A\u043B\u044E\u0447\u0438 \u044D\u0442\u043E \u0432\u0440\u0435\u043C\u044F \u0438\u0437 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E\u0433\u043E. \u0415\u0441\u043B\u0438 \u0447\u0435\u043B\u043E\u0432\u0435\u043A \u0441\u043A\u0430\u0437\u0430\u043B \u0442\u043E\u043B\u044C\u043A\u043E, \u043A\u043E\u0433\u0434\u0430 \u0437\u0430\u043D\u044F\u0442, \u0441\u0447\u0438\u0442\u0430\u0439 \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u043E\u0435 \u0432\u0440\u0435\u043C\u044F \u0434\u043D\u044F (9:00\u201323:00) \u0441\u0432\u043E\u0431\u043E\u0434\u043D\u044B\u043C \u0442\u043E\u043B\u044C\u043A\u043E \u0434\u043B\u044F \u0443\u043F\u043E\u043C\u044F\u043D\u0443\u0442\u044B\u0445 \u0434\u043D\u0435\u0439.
+2) \u0418\u0413\u041D\u041E\u0420\u0418\u0420\u0423\u0419 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F \u043D\u0435 \u043F\u0440\u043E \u044D\u0442\u0443 \u0432\u0441\u0442\u0440\u0435\u0447\u0443: \u043F\u0440\u043E \u0440\u0430\u0431\u043E\u0442\u0443 \u043D\u0430\u0434 \u0437\u0430\u0434\u0430\u043D\u0438\u0435\u043C, \u0434\u0435\u0434\u043B\u0430\u0439\u043D\u044B, \xAB\u0431\u0443\u0434\u0443 \u0443 \u043A\u043E\u043C\u043F\u0430\xBB, \xAB\u043F\u043E\u043F\u0440\u0430\u0432\u043B\u044E\xBB, \u0448\u0443\u0442\u043A\u0438, \u0432\u043E\u043F\u0440\u043E\u0441\u044B \u043A \u0431\u043E\u0442\u0443. \u0415\u0441\u043B\u0438 \u043F\u0440\u043E \u0432\u0440\u0435\u043C\u044F \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435\u0442 \u2014 \u043D\u0435 \u0432\u043A\u043B\u044E\u0447\u0430\u0439 \u0435\u0433\u043E.
+3) \u041C\u0435\u0441\u0442\u0430: \u0441\u0442\u0430\u043D\u0446\u0438\u0438 \u043C\u0435\u0442\u0440\u043E/\u0440\u0430\u0439\u043E\u043D\u044B, \u043E\u0442\u043A\u0443\u0434\u0430 \u043B\u044E\u0434\u044F\u043C \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C (\u0441 id \u0430\u0432\u0442\u043E\u0440\u0430), \u0438 \u043A\u043E\u043D\u043A\u0440\u0435\u0442\u043D\u044B\u0435 \u0437\u0430\u0432\u0435\u0434\u0435\u043D\u0438\u044F, \u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438 (\u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u043A\u0430\u043A \u0432 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0438).
+4) \u0424\u043E\u0440\u043C\u0430\u0442 (work|friends|party) \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0430 (quiet|cozy|trendy|loud), \u0435\u0441\u043B\u0438 \u044F\u0432\u043D\u043E \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438, \u0438\u043D\u0430\u0447\u0435 null.
+\u041E\u0442\u0432\u0435\u0442 \u0441\u0442\u0440\u043E\u0433\u043E JSON \u0431\u0435\u0437 \u043F\u043E\u044F\u0441\u043D\u0435\u043D\u0438\u0439:
+{"people":{"<id>":{"days":{"4":[["19:00","23:00"]]},"none":false,"why":"\u0446\u0438\u0442\u0430\u0442\u0430 \u0438\u043B\u0438 \u043A\u0440\u0430\u0442\u043A\u043E"}},"stations":[{"user":"<id>","name":"\u041A\u0443\u0440\u0441\u043A\u0430\u044F"}],"venues":[{"name":"Surf Coffee","by":"\u0418\u043C\u044F"}],"format":null,"vibe":null}`;
   const res = await fetch(`${llm.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta/openai"}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${llm.apiKey}` },
-    signal: AbortSignal.timeout(8e3),
+    signal: AbortSignal.timeout(25e3),
     body: JSON.stringify({
       model: llm.model ?? "gemini-3.5-flash-lite",
       temperature: 0,
       response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: '\u0422\u044B \u043F\u043E\u043C\u043E\u0433\u0430\u0435\u0448\u044C \u0431\u043E\u0442\u0443 \u043F\u043E\u043D\u044F\u0442\u044C, \u043A\u043E\u0433\u0434\u0430 \u0447\u0435\u043B\u043E\u0432\u0435\u043A\u0443 \u0443\u0434\u043E\u0431\u043D\u043E \u0432\u0441\u0442\u0440\u0435\u0442\u0438\u0442\u044C\u0441\u044F. \u0418\u0437\u0432\u043B\u0435\u043A\u0438 \u0434\u043D\u0438 \u043D\u0435\u0434\u0435\u043B\u0438 (1=\u043F\u043D \u2026 7=\u0432\u0441) \u0438 \u0447\u0430\u0441\u044B. \u0412\u043A\u043B\u044E\u0447\u0430\u0439 \u0422\u041E\u041B\u042C\u041A\u041E \u0434\u043D\u0438, \u043E \u043A\u043E\u0442\u043E\u0440\u044B\u0445 \u0447\u0435\u043B\u043E\u0432\u0435\u043A \u0441\u043A\u0430\u0437\u0430\u043B \u044F\u0432\u043D\u043E; \xAB\u0437\u0430\u0432\u0442\u0440\u0430\xBB, \xAB\u0432 \u044D\u0442\u0438 \u0432\u044B\u0445\u043E\u0434\u043D\u044B\u0435\xBB, \u0434\u0430\u0442\u044B \u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0438 \u0432 \u0434\u043D\u0438 \u043D\u0435\u0434\u0435\u043B\u0438 \u043F\u043E \u0434\u0430\u0442\u0435 \u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u043F\u0440\u043E\u0441\u0430. \u041F\u0443\u0441\u0442\u043E\u0439 \u0441\u043F\u0438\u0441\u043E\u043A \u0443 \u0434\u043D\u044F \u2014 \u0447\u0435\u043B\u043E\u0432\u0435\u043A \u0441\u043A\u0430\u0437\u0430\u043B, \u0447\u0442\u043E \u0432 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C \u043D\u0435 \u043C\u043E\u0436\u0435\u0442. \u0415\u0441\u043B\u0438 \u0432\u0440\u0435\u043C\u044F \u043D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D\u043E \u2014 ["09:00","23:00"]. \u041E\u0442\u0432\u0435\u0442 \u0441\u0442\u0440\u043E\u0433\u043E JSON \u0431\u0435\u0437 \u043F\u043E\u044F\u0441\u043D\u0435\u043D\u0438\u0439: {"days":{"4":[["19:00","23:00"]]},"none":false}. "none":true \u2014 \u043D\u0435 \u0441\u043C\u043E\u0436\u0435\u0442 \u0432\u0441\u044E \u043D\u0435\u0434\u0435\u043B\u044E. \u0415\u0441\u043B\u0438 \u0432 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0438 \u043D\u0435\u0442 \u0438\u043D\u0444\u043E\u0440\u043C\u0430\u0446\u0438\u0438 \u043E \u0432\u0440\u0435\u043C\u0435\u043D\u0438 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u2014 {"unknown":true}.' },
-        { role: "user", content: (ctx ? ctx + "\n\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435: " : "") + text }
-      ]
+      messages: [{ role: "system", content: sys }, { role: "user", content: lines }]
     })
   });
-  if (!res.ok) return null;
+  if (!res.ok) throw new Error(`llm ${res.status}`);
   const j = await res.json();
-  const out = JSON.parse(j.choices?.[0]?.message?.content ?? "{}");
-  if (out.unknown) return null;
-  if (out.none) return { days: {}, noneThisWeek: true };
-  const toM = (s) => {
-    const [h, m] = s.split(":").map(Number);
+  const out = JSON.parse((j.choices?.[0]?.message?.content ?? "{}").replace(/^```json\s*|```$/g, ""));
+  const toM = (x) => {
+    const [h, m] = String(x).split(":").map(Number);
     return h * 60 + (m || 0);
   };
-  const days = {};
-  for (const [d, ivs] of Object.entries(out.days ?? {})) {
-    const n = Number(d);
-    if (!(n >= 1 && n <= 7)) continue;
-    days[n] = ivs.map(([a, b]) => [toM(a), Math.min(toM(b) >= 23 * 60 + 30 ? 24 * 60 : toM(b), 24 * 60)]).filter(([a, b]) => b > a);
+  const people = {};
+  const evidence = {};
+  const ids = new Set(ps.map((p) => p.user_id));
+  for (const [id, v] of Object.entries(out.people ?? {})) {
+    const uid = Number(id);
+    if (!ids.has(uid)) continue;
+    if (v.none) {
+      people[uid] = { days: {}, noneThisWeek: true };
+      evidence[uid] = String(v.why ?? "").slice(0, 500);
+      continue;
+    }
+    const days = {};
+    for (const [d, ivs] of Object.entries(v.days ?? {})) {
+      const n = Number(d);
+      if (!(n >= 1 && n <= 7)) continue;
+      days[n] = mergeIntervals(ivs.map(([a, b]) => [toM(a), Math.min(toM(b) >= 23 * 60 + 30 ? 24 * 60 : toM(b), 24 * 60)]).filter(([a, b]) => b > a));
+    }
+    if (Object.keys(days).length) {
+      people[uid] = { days };
+      evidence[uid] = String(v.why ?? "").slice(0, 500);
+    }
   }
-  return Object.keys(days).length ? { days } : null;
+  const stations = (out.stations ?? []).map((x) => ({ user: Number(x.user), name: String(x.name ?? "") })).filter((x) => x.name);
+  const venues = (out.venues ?? []).map((x) => ({ name: String(x.name ?? ""), by: x.by ? String(x.by) : void 0 })).filter((x) => x.name);
+  const format = ["work", "friends", "party"].includes(out.format) ? out.format : null;
+  const vibe = ["quiet", "cozy", "trendy", "loud"].includes(out.vibe) ? out.vibe : null;
+  return { people, evidence, stations, venues, format, vibe };
 }
 async function handleRequest(req, bot2) {
   const url = new URL(req.url);
@@ -1371,6 +1329,11 @@ async function handleRequest(req, bot2) {
     const [row] = await bot2.sql`select sobralis_metrics(${includeTest}) as m`;
     return json(row.m);
   }
+  if (path.endsWith("/venues")) {
+    const rows = await bot2.sql`select id, name, address, metro, formats, vibes, description, source_title, source_url, source_date::text as source_date
+      from venues where is_active order by name`;
+    return json(rows);
+  }
   if (path.endsWith("/tick")) {
     if (key !== bot2.env.webhookSecret) return json({ error: "forbidden" }, 403);
     return json(await bot2.tick());
@@ -1380,19 +1343,20 @@ async function handleRequest(req, bot2) {
     const hook = await bot2.tg("setWebhook", {
       url: bot2.env.functionUrl,
       secret_token: bot2.env.webhookSecret,
-      allowed_updates: ["message", "callback_query"],
+      allowed_updates: ["message", "callback_query", "poll_answer"],
       drop_pending_updates: true
     });
     const commands = [
-      { command: "new", description: "\u041D\u043E\u0432\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430" },
-      { command: "status", description: "\u041A\u0442\u043E \u043E\u0442\u0432\u0435\u0442\u0438\u043B, \u043A\u043E\u0433\u043E \u0436\u0434\u0451\u043C" },
-      { command: "slots", description: "\u041F\u043E\u0434\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F (\u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440)" },
-      { command: "stop", description: "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0435\u0436\u0435\u043D\u0435\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043F\u043E\u0432\u0442\u043E\u0440" },
-      { command: "testmode", description: "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0447\u0430\u0442\u0430" },
+      { command: "plan", description: "\u041D\u0430\u0447\u0430\u0442\u044C \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 (\u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB)" },
+      { command: "collect", description: "\u0421\u043E\u0431\u0440\u0430\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u0432\u0440\u0435\u043C\u044F, \u043C\u0435\u0441\u0442\u0430" },
+      { command: "places", description: "\u041F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442" },
+      { command: "remind", description: "\u041D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F" },
+      { command: "status", description: "\u0427\u0442\u043E \u0441\u0435\u0439\u0447\u0430\u0441 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C" },
+      { command: "stop", description: "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435" },
       { command: "help", description: "\u041A\u0430\u043A \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u044C\u0441\u044F" }
     ];
     await bot2.tg("setMyCommands", { commands });
-    await bot2.tg("setMyDescription", { description: "\u041F\u043E\u043C\u043E\u0433\u0430\u044E \u0433\u0440\u0443\u043F\u043F\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435: \u043A\u0430\u0436\u0434\u044B\u0439 \u043E\u0442\u0432\u0435\u0447\u0430\u0435\u0442 \u043E\u0431\u044B\u0447\u043D\u044B\u043C \u0442\u0435\u043A\u0441\u0442\u043E\u043C, \u044F \u043F\u043E\u0434\u0431\u0438\u0440\u0430\u044E \u0432\u0440\u0435\u043C\u044F \u0438 \u0441\u0430\u043C \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u044E \u043E\u043F\u0440\u043E\u0441 \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E." }).catch(() => null);
+    await bot2.tg("setMyDescription", { description: "\u041F\u043E\u043C\u043E\u0433\u0430\u044E \u0433\u0440\u0443\u043F\u043F\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0438 \u043D\u0435 \u0441\u043F\u0430\u043C\u043B\u044E: /plan \u2014 \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB, \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E, /collect \u2014 \u043E\u0434\u043D\u0430 \u0441\u0432\u043E\u0434\u043A\u0430 \u0441 \u043B\u0443\u0447\u0448\u0438\u043C \u0432\u0440\u0435\u043C\u0435\u043D\u0435\u043C \u0438 \u043C\u0435\u0441\u0442\u0430\u043C\u0438. \u041D\u0430\u043F\u043E\u043C\u043D\u044E \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438." }).catch(() => null);
     return json({ ok: true, webhook: hook, me: await bot2.getMe() });
   }
   if (req.method === "POST") {
@@ -1401,7 +1365,7 @@ async function handleRequest(req, bot2) {
     await bot2.handleUpdate(update);
     return json({ ok: true });
   }
-  return json({ ok: true, name: "\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C", endpoints: ["/metrics", "/setup?key=\u2026", "/tick?key=\u2026"] });
+  return json({ ok: true, name: "\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C", endpoints: ["/metrics", "/venues", "/setup?key=\u2026", "/tick?key=\u2026"] });
 }
 
 // supabase/functions/sobralis/index.ts
@@ -1430,6 +1394,7 @@ var bot = new Bot({
     webhookSecret: env("WEBHOOK_SECRET"),
     functionUrl: `${env("SUPABASE_URL")}/functions/v1/sobralis`,
     dashboardUrl: env("DASHBOARD_URL") || void 0,
+    placesUrl: env("PLACES_URL") || "https://anya1219712-arch.github.io/sobralis-bot/places.html",
     remindAfterHours: Number(env("REMIND_AFTER_HOURS") || 12),
     llm: env("LLM_API_KEY") ? { apiKey: env("LLM_API_KEY"), baseUrl: env("LLM_BASE_URL") || void 0, model: env("LLM_MODEL") || void 0 } : null
   }
