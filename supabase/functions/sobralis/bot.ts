@@ -10,9 +10,9 @@ import {
   DAY_FULL, DAY_SHORT, type Parsed, type Interval, type Slot,
 } from "./parser.ts";
 import {
-  matchStation, midpoint, nearestStation, rankVenues, yandexMapsUrl, sourceDate, fetchMoscowStations,
+  matchStation, midpoint, nearestStation, distanceKm, rankVenues, yandexMapsUrl, sourceDate, fetchMoscowStations,
   FORMATS, VIBES, type Station, type Venue, type Ranked,
-  KINDS,
+  KINDS, PRICES, PRICE_HINT, priceLevel,
 } from "./places.ts";
 const KIND_ONE: Record<string, string> = { coffee: "кофейня", restaurant: "ресторан", bar: "бар" };
 
@@ -33,7 +33,8 @@ export interface Deps {
     llm?: { apiKey: string; baseUrl?: string; model?: string } | null;
     loadStations?: () => Promise<Station[]>; // откуда брать станции метро (по умолчанию — API hh.ru)
     autoSlotsAfterHours?: number;            // через сколько часов бот сам предложит время (по умолчанию 24)
-    premiumEmoji?: boolean;    // анимированные эмодзи (нужен Premium у владельца бота)
+    premiumEmoji?: boolean;
+    buttonIcons?: boolean;     // премиум-эмодзи на кнопках (icon_custom_emoji_id)    // анимированные эмодзи (нужен Premium у владельца бота)
     placesUrl?: string;        // страница со всеми подборками мест
   };
 }
@@ -89,6 +90,13 @@ const PREMIUM_EMOJI: Record<string, string> = {
   "🧪": "5823511212792485610", "➡️": "5821250616885778476", "⚠️": "5837189841816656129",
 };
 const EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+/** Иконки кнопок из того же набора */
+const BUTTON_ICONS: Record<string, string> = {
+  "📍": "5908815967734995549", "🎯": "5821223923664033664", "⭐": "5821223923664033664", "🤝": "5821054933880805271",
+  "✅": "5823716593833613465", "🔄": "5836718907242584157", "🔁": "5836718907242584157", "🔔": "5836672482941080791",
+  "👍": "5820910678814235213", "➕": "5821042263727281841", "🔎": "5821216489075644810", "📋": "5906878465038096232",
+  "✏️": "5821048615983912642", "🗓": "5906800373942719982", "💬": "5820975760453671604", "✨": "5909151456220419904",
+};
 export function premiumize(html: string) {
   return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
 }
@@ -121,9 +129,9 @@ export class Bot {
     const base: Record<string, unknown> = { chat_id: chatId, parse_mode: "HTML", ...(extra.link_preview_options ? {} : { disable_web_page_preview: true }), ...extra };
     if (this.premium && this.env.premiumEmoji !== false) {
       try {
-        return await this.tg("sendMessage", { ...base, text: premiumize(text) });
+        return await this.tg("sendMessage", { ...this.iconize(base), text: premiumize(text) });
       } catch (e) {
-        if (!/emoji|ENTIT|entit/i.test(String(e))) throw e;
+        if (!/emoji|ENTIT|entit|BUTTON|icon/i.test(String(e))) throw e;
         this.premium = false; // нет Premium у владельца — дальше шлём обычные эмодзи
       }
     }
@@ -132,12 +140,27 @@ export class Bot {
   async edit(chatId: number, messageId: number, text: string, extra: Record<string, unknown> = {}) {
     const base: Record<string, unknown> = { chat_id: chatId, message_id: messageId, parse_mode: "HTML", ...(extra.link_preview_options ? {} : { disable_web_page_preview: true }), ...extra };
     if (this.premium && this.env.premiumEmoji !== false) {
-      try { return await this.tg("editMessageText", { ...base, text: premiumize(text) }); } catch (e) {
-        if (!/emoji|ENTIT|entit/i.test(String(e))) return null; // «message is not modified» и подобное не ошибка
+      try { return await this.tg("editMessageText", { ...this.iconize(base), text: premiumize(text) }); } catch (e) {
+        if (!/emoji|ENTIT|entit|BUTTON|icon/i.test(String(e))) return null; // «message is not modified» и подобное не ошибка
         this.premium = false;
       }
     }
     return this.tg("editMessageText", { ...base, text }).catch(() => null);
+  }
+  /** Премиум-эмодзи из набора на кнопках: эмодзи в начале подписи становится анимированной иконкой. */
+  // deno-lint-ignore no-explicit-any
+  iconize<T extends Record<string, any>>(o: T): T {
+    if (this.env.buttonIcons === false || !this.premium || !o.reply_markup?.inline_keyboard) return o;
+    const rows = o.reply_markup.inline_keyboard.map((row: any[]) => row.map((b) => {
+      const m = String(b.text).match(/^(✓ )?(\S+)\s+([\s\S]+)$/);
+      const id = m && BUTTON_ICONS[m[2]];
+      return id ? { ...b, text: (m![1] ?? "") + m![3], icon_custom_emoji_id: id } : b;
+    }));
+    return { ...o, reply_markup: { ...o.reply_markup, inline_keyboard: rows } };
+  }
+  async setMarkup(chatId: number, messageId: number, kb: Record<string, unknown>) {
+    return this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, ...this.iconize(kb) })
+      .catch(() => this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, ...kb }).catch(() => null));
   }
   answer(cbId: string, text?: string, alert = false) {
     return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert }).catch(() => null);
@@ -416,6 +439,8 @@ export class Bot {
       `🗓 <b>«${esc(m.title)}»</b> · собираем участников${r.number > 1 ? ` · неделя ${r.number}` : ""}\n` +
       `<i>Отметьтесь в опросе выше — время и пожелания учитываю только у участников.</i>\n\n` +
       `${this.peopleLine(await this.participants(r.id))}\n\n` +
+      `<blockquote expandable><b>Как договоримся</b>\n1 · Отметьтесь в опросе выше\n2 · Обсудите в чате, когда можете и с какого метро удобно\n` +
+      `3 · /collect или «@${me.username} собери» — пришлю сводку с чек-листом\n4 · Голосуем за время и место кнопками\n5 · Встреча назначена — закреплю и напомню</blockquote>\n` +
       `<i>Когда будете готовы — /collect или «@${me.username} собери».</i>`;
   }
 
@@ -493,6 +518,7 @@ export class Bot {
     place.km = Object.fromEntries(ranked.map((x) => [x.venue.id, Math.round(x.km * 10) / 10]));
     place.center = pts.length ? nearestStation(mid, stations).name : null;
     place.mid = pts.length ? mid : null;
+    place.limit = 12;
     await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)}, place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.event("collect_requested", { chat: chatId, meeting: m.id, round: r.id, user: from?.id, test: r.is_test,
       props: { via: an.via, participants: ps.length, with_time: people.length, slots: slots.length, stations: pts.length, mentioned: mentioned.length, log: log.length } });
@@ -548,7 +574,9 @@ export class Bot {
     const names = new Map(ps.map((p) => [p.user_id, p.name]));
     const vs = await this.votes(r.id);
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
-    let t = `📋 <b>«${esc(m.title)}» · сводка</b>\n\n👥 <b>Участники</b>\n${this.peopleLine(ps)}\n`;
+    let t = `📋 <b>«${esc(m.title)}» · сводка</b>\n\n`;
+    if (r.status === "collecting") t += this.checklist(ps, slots, place, vs) + "\n\n";
+    t += `👥 <b>Участники</b>\n${this.peopleLine(ps)}\n`;
     if (an.noData?.length) t += `<i>Нет данных по времени: ${an.noData.map(esc).join(", ")}. Напишите в чат и повторите /collect.</i>\n`;
     if (an.noneWeek?.length) t += `<i>На этой неделе не смогут: ${an.noneWeek.map(esc).join(", ")}.</i>\n`;
     t += `\n🗓 <b>Время</b>${r.picked_slot ? "" : ` · ${fmtDur(m.duration_min)}`}\n`;
@@ -569,7 +597,7 @@ export class Bot {
       const det: string[] = [];
       if (st.length) det.push(`<b>Откуда едут</b>\n${st.map((x) => `${esc(x.name)} — ${esc(x.station)}`).join("\n")}`);
       if (place.mentioned?.length) det.push(`<b>Предлагали</b>\n${place.mentioned.map((x: { name: string; by?: string }) => `${esc(x.name)}${x.by ? ` · ${esc(x.by)}` : ""}`).join("\n")}`);
-      if (place.format || place.vibe) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ")}`);
+      if (place.format || place.vibe || place.price) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" · ")}`);
       if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>\n`;
       if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>Место ещё не обсуждали — откройте подборку или «Обсудить место».</i>\n`;
       if (vpl.size) {
@@ -587,6 +615,31 @@ export class Bot {
     if (an.via === "llm") t += `\n<i>Собрано с помощью ИИ — проверьте детали.</i>`;
     return t;
   }
+  /** Чек-лист договорённости и подсказка, что сделать дальше — чтобы не помнить команды. */
+  // deno-lint-ignore no-explicit-any
+  checklist(ps: { user_id: number; status: string }[], slots: Slot[], place: any, vs: { user_id: number; kind: string }[]) {
+    const act = ps.filter((p) => p.status !== "no");
+    const st = Object.keys(place.stations ?? {}).length;
+    const votedT = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
+    const votedP = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
+    const both = act.filter((p) => votedT.has(p.user_id) && votedP.has(p.user_id)).length;
+    const items: [boolean, string, string][] = [
+      [act.length > 0, "Участники", act.length ? `${act.length} в опросе` : "отметьтесь в опросе «Кто идёт?» выше"],
+      [slots.length > 0, "Дата и время", slots.length ? `${slots.length} ${plural(slots.length, "вариант", "варианта", "вариантов")}` : "напишите в чат, когда удобно, — например «чт после 19»"],
+      [st > 0, "Откуда едут", st ? `${st} из ${act.length}` : "напишите в чат, с какого метро удобно ехать"],
+      [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ") : "кнопка «🎯 Формат и бюджет»"],
+      [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
+      [act.length > 0 && both === act.length, "Голосование", `${both} из ${act.length} за время и место`],
+    ];
+    const next = !act.length ? "отметьтесь в опросе «Кто идёт?»"
+      : !slots.length ? "напишите в чат, когда можете, и нажмите «🔄 Обновить»"
+      : !st && !(place.mentioned ?? []).length ? "напишите в чат, с какого метро удобно, и нажмите «🔄 Обновить» — подберу места посередине"
+      : !place.format && !place.price ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
+      : both < act.length ? "проголосуйте за время и место кнопками ниже"
+      : "всё готово — назначаю встречу";
+    return `<b>Чек-лист</b>\n` + items.map(([ok, name, hint]) => `${ok ? "✅" : "▫️"} <b>${name}</b> — ${ok ? hint : `<i>${hint}</i>`}`).join("\n") +
+      `\n\n➡️ <b>Следующий шаг:</b> ${next}`;
+  }
   async summaryKb(roundId: string) {
     const { r } = await this.roundCtx(roundId);
     const place = r.place ?? {};
@@ -598,8 +651,9 @@ export class Bot {
     if (!r.picked_slot && slots.length) rows.push(slots.map((s, i) => [`${i === 0 ? "⭐ " : ""}${DAY_SHORT[s.dow]} ${fmtTime(s.start)}${n(vt.get(slotKey(s)))}`, `ts:${r.id}:${i}`] as [string, string]));
     if (!place.chosen) {
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
-      rows.push([[`📍 Места${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], [`🤝 Решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]);
-      if (!has) rows.push([["💬 Обсудить место", `pd:${r.id}`]]);
+      void has;
+      rows.push([[`📍 Места`, `vc:${r.id}:0`], ["🎯 Формат и бюджет", `pd:${r.id}`]]);
+      rows.push([[`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]);
     }
     if (r.status === "collecting" && (await this.voteState(r.id)).canFix) rows.push([["✅ Назначить по голосам", `fx:${r.id}`]]);
     rows.push([["🔄 Обновить", `co:${r.id}`], ["🔔 Напоминания", `rs:${r.id}`]]);
@@ -627,27 +681,16 @@ export class Bot {
   async showCarousel(roundId: string, index: number, messageId: number | null) {
     const { r, m } = await this.roundCtx(roundId);
     const place = r.place ?? {};
-    let ids: number[] = place.ranked ?? [];
-    if (place.kind === "top") {
-      ids = (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
-        where v.is_active and v.city = 'Москва' and vr.n > 0 order by vr.place desc, vr.n desc limit 12`).map((x: { id: number }) => x.id);
-      if (!ids.length) throw new UserError("Пока нет оценок от пользователей — рейтинг появится после первых встреч.");
-    } else if (place.kind) {
-      const all: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва' and kind = ${place.kind}`;
-      const ranked = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined))).map((x) => x.venue.id);
-      const first = ids.filter((id) => ranked.includes(id));
-      ids = [...first, ...ranked.filter((id) => !first.includes(id))].slice(0, 12);
-    } else if (!ids.length) {
-      const venues: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'`;
-      ids = (await this.withRatings(rankVenues(venues, await this.stations(), midpoint([]), place.format ?? undefined, place.vibe ?? undefined))).map((x) => x.venue.id).slice(0, 12);
-      place.ranked = ids;
-      await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-    }
+    const all = await this.candidates(r.id, place);
+    if (!all.length) throw new UserError(place.kind === "top" ? "Пока нет оценок от пользователей — рейтинг появится после первых встреч." :
+      place.price ? "В этом ценовом сегменте рядом ничего не нашлось — попробуйте другой бюджет." : "Подборка мест пока пуста.");
+    const limit = Math.max(12, place.limit ?? 12);
+    const ids = all.slice(0, limit);
     if (!ids.length) throw new UserError("Подборка мест пока пуста.");
     const i = ((index % ids.length) + ids.length) % ids.length;
     const [v] = await this.sql`select * from venues where id = ${ids[i]}`;
     const by = (place.mentioned ?? []).find((x: { id?: number }) => x.id === v.id)?.by;
-    const km = place.km?.[v.id];
+    const km = place.km?.[v.id] ?? (place.mid && v.lat ? Math.round(distanceKm(place.mid, { lat: v.lat, lng: v.lng }) * 10) / 10 : null);
     const voters = tally(await this.votes(r.id), "place").get(String(v.id)) ?? [];
     const [rt] = await this.sql`select * from venue_ratings where venue_id = ${v.id}`;
     const fresh: { name: string; comment: string; summary: string | null; created_at: Date }[] =
@@ -656,18 +699,23 @@ export class Bot {
       (km != null && place.center ? ` · <i>~${String(km).replace(".", ",")} км от центра встречи</i>` : "") + `\n` +
       (by ? `💬 <i>Предложил(а) в чате: ${esc(by)}</i>\n` : "") +
       (voters.length ? `✅ <b>За это место · ${voters.length}</b> — ${voters.map(esc).join(", ")}\n` : "") +
+      (v.avg_check || v.ya_rating ? `${v.avg_check ? `💰 ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " · " : ""}${v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
       (rt?.n ? `⭐ <b>${String(rt.place).replace(".", ",")}</b> из 5 · ${rt.n} ${plural(rt.n, "оценка", "оценки", "оценок")} наших пользователей${rt.vibe ? ` · атмосфера ${String(rt.vibe).replace(".", ",")}` : ""}\n` : "") +
       (v.moderation === "watch" ? `⚠️ <i>На проверке: были жалобы от пользователей</i>\n` : "") +
       `<blockquote>${esc(v.description)}</blockquote>\n` +
       (fresh.length ? `<blockquote expandable><b>Отзывы</b>\n${fresh.map((x) => `«${esc((x.summary || x.comment).slice(0, 160))}» — ${esc(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>\n` : "") +
-      `${v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" ")} · ${v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")}\n\n` +
-      `<a href="${yandexMapsUrl(v)}">Маршрут</a> · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`;
+      `${[v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" · ")}\n\n` +
+      `<a href="${yandexMapsUrl(v)}">Маршрут</a>` + (v.origin === "yandex" ? "" : ` · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
+    const more = all.length > ids.length;
+    const fullUrl = this.env.placesUrl ? this.placesLink(place) : null;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
       [{ text: `👍 Голосую за это место${voters.length ? ` · ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
       Object.entries({ "": "Все", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `✓ ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
+      Object.entries({ "": "Любой бюджет", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `✓ ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [{ text: place.kind === "top" ? "✓ ⭐ Топ наших пользователей" : "⭐ Топ наших пользователей", callback_data: `vk:${r.id}:top` },
-       ...(this.env.placesUrl ? [{ text: "Все подборки", url: this.env.placesUrl }] : [])],
+       ...(more ? [{ text: `➕ Ещё ${Math.min(12, all.length - ids.length)}`, callback_data: `vm:${r.id}` }] : [])],
+      ...(fullUrl ? [[{ text: `🔎 Изучить подробнее · ${all.length} ${plural(all.length, "место", "места", "мест")}`, url: fullUrl }]] : []),
     ] }, ...(v.photo_url ? { link_preview_options: { url: v.photo_url, prefer_large_media: true, show_above_text: true } } : {}) };
     if (messageId) return this.edit(m.chat_id, messageId, text, kb);
     const prev = await this.session(`car:${r.id}`);
@@ -675,6 +723,61 @@ export class Bot {
     const sent = await this.sendTemp(m.chat_id, r.id, text, kb);
     await this.setSession(`car:${r.id}`, { id: sent.message_id });
     return sent;
+  }
+
+  // deno-lint-ignore no-explicit-any
+  async importVenues(items: any[]) {
+    const FORM: Record<string, string[]> = { coffee: ["work", "friends"], restaurant: ["friends"], bar: ["friends", "party"] };
+    let added = 0, updated = 0;
+    const today = this.now().toISOString().slice(0, 10);
+    for (const x of items) {
+      if (!x?.ya_id || !x.name || !["coffee", "restaurant", "bar"].includes(x.kind)) continue;
+      const pl = priceLevel(x.avg_check);
+      const [ex] = await this.sql`select id from venues where ya_id = ${String(x.ya_id)}`;
+      if (ex) {
+        await this.sql`update venues set avg_check = coalesce(${x.avg_check ?? null}, avg_check), price_level = coalesce(${pl}, price_level),
+          ya_rating = ${x.rating ?? null}, ya_reviews = ${x.reviews ?? null}, lat = coalesce(lat, ${x.lat ?? null}), lng = coalesce(lng, ${x.lng ?? null}),
+          photo_url = coalesce(photo_url, ${x.photo_url ?? null}), category = coalesce(category, ${x.category ?? null}) where id = ${ex.id}`;
+        updated++;
+        continue;
+      }
+      await this.sql`insert into venues (city, name, address, metro, formats, vibes, description, source_title, source_url, source_date,
+          kind, category, photo_url, maps_url, lat, lng, avg_check, price_level, ya_id, ya_rating, ya_reviews, origin)
+        values ('Москва', ${String(x.name).slice(0, 120)}, ${x.address ?? null}, ${x.metro ?? "—"}, ${FORM[x.kind]}, '{}'::text[],
+          ${String(x.snippet || `${x.category ?? ""} у м. ${x.metro ?? ""}`).slice(0, 300)}, 'Яндекс Карты', ${x.maps_url ?? `https://yandex.ru/maps/org/${x.ya_id}/`}, ${today},
+          ${x.kind}, ${x.category ?? null}, ${x.photo_url ?? null}, ${x.maps_url ?? null}, ${x.lat ?? null}, ${x.lng ?? null}, ${x.avg_check ?? null}, ${pl},
+          ${String(x.ya_id)}, ${x.rating ?? null}, ${x.reviews ?? null}, 'yandex')`;
+      added++;
+    }
+    await this.event("venues_imported", { props: { added, updated } });
+    return { added, updated };
+  }
+
+  /** Все подходящие места по порядку: сначала предложенные в чате, дальше ближайшие к центру встречи с учётом оценок. */
+  // deno-lint-ignore no-explicit-any
+  async candidates(roundId: string, place: any): Promise<number[]> {
+    if (place.kind === "top") {
+      return (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
+        where v.is_active and v.city = 'Москва' and vr.n > 0 and (${place.price ?? null}::int is null or v.price_level = ${place.price ?? null})
+        order by vr.place desc, vr.n desc limit 100`).map((x: { id: number }) => x.id);
+    }
+    const all: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'
+      and (${place.kind ?? null}::text is null or kind = ${place.kind ?? null})
+      and (${place.price ?? null}::int is null or price_level = ${place.price ?? null})`;
+    const ranked = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined)))
+      .filter((x) => !place.mid || x.km <= 8).slice(0, 150).map((x) => x.venue.id);
+    const mentioned = ((place.mentioned ?? []) as { id?: number }[]).map((x) => x.id).filter((id): id is number => !!id && ranked.includes(id));
+    return [...mentioned, ...ranked.filter((id) => !mentioned.includes(id))];
+  }
+  // deno-lint-ignore no-explicit-any
+  placesLink(place: any) {
+    const q = new URLSearchParams();
+    if (place.mid) { q.set("lat", String(place.mid.lat.toFixed(5))); q.set("lng", String(place.mid.lng.toFixed(5))); }
+    if (place.center) q.set("near", place.center);
+    if (place.kind) q.set("kind", place.kind);
+    if (place.price) q.set("price", String(place.price));
+    const s = q.toString();
+    return `${this.env.placesUrl}${s ? `?${s}` : ""}`;
   }
 
   // ---------- кнопки ----------
@@ -709,9 +812,29 @@ export class Bot {
         await this.edit(chatId, msgId, await this.reviewText(r.id), this.reviewKb(r.id));
         return this.answer(cb.id, `Спасибо! ${b === "p" ? "Место" : "Атмосфера"}: ${"★".repeat(score)}${"☆".repeat(5 - score)}. Комментарий — ответом на сообщение`);
       }
+      case "vm": { // ещё 12 мест
+        const place = r.place ?? {};
+        const from0 = Math.max(12, place.limit ?? 12);
+        place.limit = from0 + 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.answer(cb.id, "Ещё 12 вариантов");
+        return this.showCarousel(r.id, from0, msgId === r.summary_message_id ? null : msgId);
+      }
+      case "pq": { // бюджет: pq:<round>:1|2|3|all[:c — из карусели]
+        const place = r.place ?? {};
+        const lv = b === "all" ? null : Number(b);
+        place.price = c === "c" ? lv : (place.price === lv ? null : lv);
+        place.limit = 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.answer(cb.id, place.price ? `${PRICES[place.price]} · ${PRICE_HINT[place.price]}` : "Любой бюджет");
+        if (c === "c") return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place));
+        return this.renderSummary(r.id);
+      }
       case "vk": {
         const place = r.place ?? {};
         place.kind = b === "all" ? null : b;
+        place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.answer(cb.id);
         return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
@@ -720,7 +843,10 @@ export class Bot {
         await this.answer(cb.id);
         const place = r.place ?? {};
         return this.sendTemp(chatId, r.id,
-          `📍 <b>Где встречаемся?</b>\n<i>Напишите в чат, от какого метро удобно ехать, или предложите место. Отметьте формат и атмосферу — затем /collect, и я подберу варианты.</i>`,
+          `🎯 <b>Формат, атмосфера и бюджет</b>\n` +
+          `<i>Отметьте кнопками, что вам ближе — сводка обновится сразу.</i>\n\n` +
+          `🚇 <b>Откуда едете?</b> Напишите в чат, с какого метро удобно, например «я с Курской». Затем «🔄 Обновить сводку» — подберу места посередине.\n` +
+          `💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`,
           this.formatKb(r.id, place));
       }
       case "pf": case "pv": {
@@ -729,8 +855,9 @@ export class Bot {
         if (kind === "pf") place.format = place.format === b ? null : b;
         else place.vibe = place.vibe === b ? null : b;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
-        return this.answer(cb.id);
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place));
+        await this.answer(cb.id);
+        return this.renderSummary(r.id);
       }
       case "ts": case "vp": case "pn": {
         if (r.status !== "collecting") return this.answer(cb.id, "Встреча уже назначена — изменить можно кнопкой в карточке", true);
@@ -976,12 +1103,14 @@ export class Bot {
     await this.tg("pinChatMessage", { chat_id: m.chat_id, message_id: sent.message_id, disable_notification: true }).catch(() => null);
   }
 
-  formatKb(roundId: string, place: { format?: string; vibe?: string }) {
+  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null }) {
     const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
     return this.kb([
       Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`] as [string, string]),
       Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
       Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
+      Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`] as [string, string]),
+      [["🔄 Обновить сводку", `co:${roundId}`], ["📍 Смотреть места", `vc:${roundId}:0`]],
     ]);
   }
 
@@ -1259,6 +1388,17 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
 
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
 
+  // загрузка мест с Яндекс Карт (собраны в браузере): POST /import?key=…, тело — JSON-массив
+  if (path.endsWith("/import") && req.method === "POST") {
+    if (key !== bot.env.webhookSecret) return json({ error: "forbidden" }, 403);
+    let body = await req.text();
+    // браузерная форма (text/plain) присылает «d=<json>»; urlencoded — «d=%5B…»
+    if (body.startsWith("d=")) body = body.slice(2);
+    if (body.startsWith("%5B")) body = decodeURIComponent(body.replace(/\+/g, " "));
+    const items = JSON.parse(body.trim());
+    return json({ ok: true, ...(await bot.importVenues(items)) });
+  }
+
   if (path.endsWith("/metrics")) {
     const includeTest = url.searchParams.get("test") === "1";
     const [row] = await bot.sql`select sobralis_metrics_v5(${includeTest}) as m`;
@@ -1266,7 +1406,7 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
   }
   if (path.endsWith("/venues")) {
     const rows = await bot.sql`select v.id, v.name, v.address, v.metro, v.formats, v.vibes, v.description, v.source_title, v.source_url, v.source_date::text as source_date,
-        v.kind, v.category, v.photo_url, v.maps_url, v.moderation, coalesce(vr.n, 0) as rating_n, vr.place::float as rating, vr.vibe::float as rating_vibe,
+        v.kind, v.category, v.photo_url, v.maps_url, v.moderation, v.lat, v.lng, v.avg_check, v.price_level, v.ya_rating, v.ya_reviews, v.origin, coalesce(vr.n, 0) as rating_n, vr.place::float as rating, vr.vibe::float as rating_vibe,
         (select coalesce(json_agg(x), '[]') from (select coalesce(summary, left(comment, 140)) as text, name, created_at::date::text as date from reviews
           where venue_id = v.id and comment is not null and not is_test order by created_at desc limit 3) x) as reviews
       from venues v left join venue_ratings vr on vr.venue_id = v.id where v.is_active order by v.name`;

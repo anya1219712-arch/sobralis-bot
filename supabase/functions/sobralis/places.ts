@@ -6,10 +6,22 @@ export interface Venue {
   formats: string[]; vibes: string[]; description: string;
   source_title: string; source_url: string; source_date: string | Date;
   kind?: string | null; photo_url?: string | null; maps_url?: string | null;
+  lat?: number | null; lng?: number | null; avg_check?: string | null; price_level?: number | null;
+  ya_rating?: number | null; ya_reviews?: number | null; category?: string | null; moderation?: string;
 }
 
 /** Типы заведений для фильтра в карусели и на странице подборок */
 export const KINDS: Record<string, string> = { coffee: "☕ Кофейни и кафе", restaurant: "🍽 Рестораны", bar: "🍸 Бары" };
+/** Ценовой сегмент по среднему чеку */
+export const PRICES: Record<string, string> = { "1": "💸 Недорого", "2": "💰 Средне", "3": "💎 Дорого" };
+export const PRICE_HINT: Record<string, string> = { "1": "до 1000 ₽", "2": "1000–2500 ₽", "3": "от 2500 ₽" };
+export function priceLevel(avg?: string | null): number | null {
+  if (!avg) return null;
+  const nums = (avg.replace(/[\s\u00a0\u202f]/g, "").match(/\d+/g) ?? []).map(Number).filter((n) => n >= 100);
+  if (!nums.length) return null;
+  const top = Math.max(...nums);
+  return top <= 1000 ? 1 : top <= 2500 ? 2 : 3;
+}
 
 export const FORMATS: Record<string, string> = { work: "💼 Рабочая", friends: "🥂 Дружеская", party: "🎉 Тусовка" };
 export const VIBES: Record<string, string> = { quiet: "🤫 Тихо", cozy: "🛋 Уютно", trendy: "✨ Модно, новое", loud: "🔊 Шумно, весело" };
@@ -69,7 +81,7 @@ export function rankVenues(venues: Venue[], stations: Station[], mid: { lat: num
   const out: Ranked[] = [];
   for (const v of venues) {
     if (exclude.includes(v.id)) continue;
-    const st = byName.get(norm(v.metro));
+    const st = v.lat && v.lng ? { lat: v.lat, lng: v.lng } : byName.get(norm(v.metro));
     if (!st) continue;
     const km = distanceKm(mid, st);
     const fFit = !format || v.formats.includes(format);
