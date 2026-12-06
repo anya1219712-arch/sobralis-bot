@@ -67,10 +67,13 @@
   // Адрес функции бота. Меняется в одном месте.
   const API = "https://pxcfbrapcresnbbvltqr.supabase.co/functions/v1/sobralis/metrics";
   const EVENT_NAMES = {
-    meeting_created: "встреча создана", invite_sent: "приглашение отправлено", round_repeated: "новая неделя запущена",
-    response_received: "ответ получен", parse_confirmed: "ответ подтверждён", parse_corrected: "ответ исправлен",
-    parse_failed: "бот не понял ответ", reminder_sent: "напоминание", slots_proposed: "варианты предложены",
-    slot_confirmed: "время выбрано", meeting_stopped: "повтор остановлен",
+    plan_started: "планирование начато (/plan)", poll_vote: "голос в опросе «Кто идёт?»", collect_requested: "сводка (/collect)",
+    slot_picked: "выбрано время", place_confirmed: "выбрано место", slot_confirmed: "встреча зафиксирована",
+    reminder_sent: "напоминание", round_repeated: "новая неделя запущена", plan_stopped: "планирование отменено",
+    meeting_created: "встреча создана (v1)", invite_sent: "приглашение (v1)", response_received: "ответ получен (v1–v2)",
+    parse_confirmed: "ответ подтверждён (v1–v2)", parse_corrected: "ответ исправлен (v1)", parse_rejected: "ответ отклонён (v2)",
+    parse_failed: "бот не понял ответ (v1)", slots_proposed: "варианты предложены (v1–v2)", station_saved: "станция метро (v2)",
+    places_proposed: "места предложены (v2)", place_vote_ok: "место удобно (v2)", place_vote_no: "место неудобно (v2)", meeting_stopped: "повтор остановлен",
   };
   let includeTest = false;
   const $ = (id) => document.getElementById(id);

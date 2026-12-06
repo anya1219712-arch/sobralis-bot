@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Собрались — подборки мест</title>
+<style>
+  :root { --bg:#f6f4ef; --card:#fff; --ink:#1d1b18; --muted:#6b665e; --line:#e6e1d8; --accent:#2f6f5e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin-bottom: 16px; }
+  .filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom: 18px; }
+  .chip { border:1px solid var(--line); background:var(--card); border-radius:999px; padding:6px 12px; cursor:pointer; font:inherit; color:var(--ink); }
+  .chip.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:6px; }
+  .card h2 { font-size:16px; margin:0; }
+  .metro { color: var(--accent); font-weight:600; font-size:14px; }
+  .tags { font-size:13px; color: var(--muted); }
+  .links { font-size:13px; margin-top:auto; display:flex; gap:12px; flex-wrap:wrap; }
+  .links a { color: var(--accent); }
+  .empty { color: var(--muted); padding: 30px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Подборки мест «Собрались»</h1>
+  <div class="sub">Места Москвы из свежих городских подборок. Бот берёт их отсюда, когда предлагает, где встретиться. У каждого места — ссылка на источник и дата подборки.</div>
+  <div class="filters" id="filters"></div>
+  <div class="grid" id="grid"><div class="empty">Загружаю…</div></div>
+</main>
+<script>
+  const API = "https://pxcfbrapcresnbbvltqr.supabase.co/functions/v1/sobralis/venues";
+  const FORMATS = { work: "💼 Рабочая", friends: "🥂 Дружеская", party: "🎉 Тусовка" };
+  const VIBES = { quiet: "🤫 Тихо", cozy: "🛋 Уютно", trendy: "✨ Модно, новое", loud: "🔊 Шумно" };
+  const MON = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" })[c]);
+  let all = [], filter = null;
+  function render() {
+    const list = filter ? all.filter((v) => v.formats.includes(filter) || v.vibes.includes(filter)) : all;
+    document.getElementById("grid").innerHTML = list.length ? list.map((v) => {
+      const d = new Date(v.source_date);
+      const maps = "https://yandex.ru/maps/?text=" + encodeURIComponent(`${v.name} ${v.address ?? ""} Москва`);
+      return `<article class="card"><h2>${esc(v.name)}</h2><div class="metro">м. ${esc(v.metro)}</div>
+        <div>${esc(v.description)}</div>
+        <div class="tags">${v.formats.map((f) => FORMATS[f]).join(" ")} · ${v.vibes.map((x) => VIBES[x]).join(" ")}</div>
+        <div class="links"><a href="${maps}" target="_blank" rel="noopener">Яндекс.Карты</a>
+        <a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}, ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}</a></div></article>`;
+    }).join("") : `<div class="empty">Ничего не нашлось.</div>`;
+    document.getElementById("filters").innerHTML = [["", "Все"], ...Object.entries(FORMATS), ...Object.entries(VIBES)]
+      .map(([k, t]) => `<button class="chip ${filter === (k || null) ? "on" : ""}" data-k="${k}">${t}</button>`).join("");
+    document.querySelectorAll(".chip").forEach((b) => b.onclick = () => { filter = b.dataset.k || null; render(); });
+  }
+  fetch(API).then((r) => r.json()).then((rows) => { all = rows; render(); })
+    .catch(() => { document.getElementById("grid").innerHTML = `<div class="empty">Не удалось загрузить подборку. Обновите страницу через минуту.</div>`; });
+</script>
+</body>
+</html>
