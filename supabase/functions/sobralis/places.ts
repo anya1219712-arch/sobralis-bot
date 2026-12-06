@@ -5,7 +5,11 @@ export interface Venue {
   id: number; name: string; address: string | null; metro: string;
   formats: string[]; vibes: string[]; description: string;
   source_title: string; source_url: string; source_date: string | Date;
+  kind?: string | null; photo_url?: string | null; maps_url?: string | null;
 }
+
+/** Типы заведений для фильтра в карусели и на странице подборок */
+export const KINDS: Record<string, string> = { coffee: "☕ Кофейни и кафе", restaurant: "🍽 Рестораны", bar: "🍸 Бары" };
 
 export const FORMATS: Record<string, string> = { work: "💼 Рабочая", friends: "🥂 Дружеская", party: "🎉 Тусовка" };
 export const VIBES: Record<string, string> = { quiet: "🤫 Тихо", cozy: "🛋 Уютно", trendy: "✨ Модно, новое", loud: "🔊 Шумно, весело" };
@@ -76,6 +80,7 @@ export function rankVenues(venues: Venue[], stations: Station[], mid: { lat: num
 }
 
 export function yandexMapsUrl(v: Venue, city = "Москва") {
+  if (v.maps_url) return v.maps_url;
   return `https://yandex.ru/maps/?text=${encodeURIComponent(`${v.name} ${v.address ?? ""} ${city}`.trim())}`;
 }
 
