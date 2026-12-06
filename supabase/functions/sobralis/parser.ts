@@ -8,6 +8,7 @@ export type Availability = Record<number, Interval[]>;
 export interface Parsed {
   days: Availability; // только дни, о которых человек что-то сказал
   noneThisWeek?: boolean; // «на этой неделе не смогу»
+  minus?: Availability;   // «в пт в 16–17 не могу» — вычесть из уже известного времени
 }
 
 export const DAY_SHORT = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -208,6 +209,7 @@ export function parseAvailability(text: string, roundStartDow?: number, roundSta
   let anyTimeWithoutDay: Interval | null = null;
 
   let lastTime: Interval | null = null;
+  let minus: Availability | undefined;
   for (const c of clauses) {
     const ds = parseDays(c, roundStartDow);
     let t = parseTime(c);
@@ -221,10 +223,11 @@ export function parseAvailability(text: string, roundStartDow?: number, roundSta
       continue;
     }
     if (neg && t && target.length) {
-      // «в пт не могу до 18» → пт после 18
+      // «в пт в 16–17 не могу» → весь день, кроме 16–17; при дополнении вычитаем из прошлого ответа
+      minus = minus ?? {};
       for (const d of target) {
-        if (t[0] <= DAY_START) days[d] = [[t[1], DAY_END]];
-        else days[d] = [[DAY_START, t[0]]];
+        minus[d] = [...(minus[d] ?? []), t];
+        days[d] = subtractIntervals(days[d]?.length ? days[d] : [[DAY_START, DAY_END]], [t]);
       }
       continue;
     }
@@ -265,7 +268,7 @@ export function parseAvailability(text: string, roundStartDow?: number, roundSta
 
   for (const d of Object.keys(days)) days[+d] = mergeIntervals(days[+d]);
   if (!Object.keys(days).length) return null;
-  return { days };
+  return minus ? { days, minus } : { days };
 }
 
 export function mergeIntervals(list: Interval[]): Interval[] {
@@ -277,6 +280,21 @@ export function mergeIntervals(list: Interval[]): Interval[] {
     else out.push([iv[0], iv[1]]);
   }
   return out;
+}
+
+/** Вычитает интервалы: [[9,23]] − [[16,17]] = [[9,16],[17,23]] */
+export function subtractIntervals(base: Interval[], cut: Interval[]): Interval[] {
+  let out = base.map((x) => [x[0], x[1]] as Interval);
+  for (const [a, b] of cut) {
+    out = out.flatMap(([x, y]) => {
+      if (b <= x || a >= y) return [[x, y] as Interval];
+      const parts: Interval[] = [];
+      if (a > x) parts.push([x, a]);
+      if (b < y) parts.push([b, y]);
+      return parts;
+    });
+  }
+  return out.filter(([x, y]) => y - x >= 30);
 }
 
 /** «Чт с 19:00; Пт — не могу» */
@@ -300,6 +318,15 @@ export function describe(p: Parsed): string {
   }
   if (cannot.length) parts.push(`${cannot.map((d) => DAY_SHORT[d]).join(", ")} — не можете`);
   return parts.join("; ");
+}
+
+/** Как показать новое сообщение человека: для «не могу в 16–17» — «Пт — кроме 16:00–17:00» */
+export function describeDelta(p: Parsed): string {
+  if (!p.minus) return describe(p);
+  const rest: Parsed = { days: Object.fromEntries(Object.entries(p.days).filter(([d]) => !p.minus![+d])) };
+  const parts = Object.entries(p.minus).map(([d, ivs]) => `${DAY_SHORT[+d]} — не можете ${ivs.map(([a, b]) => `${fmt(a)}–${fmt(b)}`).join(", ")}`);
+  const r = Object.keys(rest.days).length ? describe(rest) : "";
+  return [r, ...parts].filter(Boolean).join("; ");
 }
 
 export function fmtTime(m: number) {
@@ -363,7 +390,8 @@ export function mergeParsed(old: Parsed | null, neu: Parsed, additive: boolean):
   for (const [d, iv] of Object.entries(old.days)) days[+d] = iv.map((x) => [x[0], x[1]] as Interval);
   for (const [d, iv] of Object.entries(neu.days)) {
     const k = +d;
-    if (additive && iv.length && days[k]?.length) days[k] = mergeIntervals([...days[k], ...iv]);
+    if (neu.minus?.[k] && days[k]?.length) days[k] = subtractIntervals(days[k], neu.minus[k]); // вычитаем из прошлого
+    else if (additive && iv.length && days[k]?.length) days[k] = mergeIntervals([...days[k], ...iv]);
     else days[k] = iv.map((x) => [x[0], x[1]] as Interval);
   }
   return { days };
@@ -375,5 +403,8 @@ export function looksLikeAvailability(text: string) {
   if (t.length > 300 || t.startsWith("/")) return false;
   const cue = /(могу|смогу|не могу|удобно|свобод|получится|подходит|подойд|давайте|давай|буду|занят|норм|вариант|можно|я за|не выйдет|не успеваю|успею|освобожусь|в любое|без разницы)/.test(t);
   const words = t.split(/\s+/).filter(Boolean).length;
-  return cue || words <= 6;
+  // вопрос к боту или собеседнику («а куда делась пт?») — не ответ
+  if (!cue && (/\?\s*$/.test(t) || /(^|\s)(куда|почему|зачем|что|как|где|кто|разве)(\s|$)/.test(t))) return false;
+  const timeish = /\d|утр|вечер|днем|обед|весь день|выходн|будн|любой|без разницы/.test(t);
+  return cue || (words <= 6 && timeish);
 }

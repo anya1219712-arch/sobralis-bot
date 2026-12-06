@@ -29,6 +29,7 @@ const bot = new Bot({
     webhookSecret: env("WEBHOOK_SECRET"),
     functionUrl: `${env("SUPABASE_URL")}/functions/v1/sobralis`,
     dashboardUrl: env("DASHBOARD_URL") || undefined,
+    placesUrl: env("PLACES_URL") || "https://anya1219712-arch.github.io/sobralis-bot/places.html",
     remindAfterHours: Number(env("REMIND_AFTER_HOURS") || 12),
     llm: env("LLM_API_KEY") ? { apiKey: env("LLM_API_KEY"), baseUrl: env("LLM_BASE_URL") || undefined, model: env("LLM_MODEL") || undefined } : null,
   },
