@@ -11,7 +11,7 @@ process.on("uncaughtException", async (e) => { console.error(e); await pg.stop()
 process.on("unhandledRejection", async (e) => { console.error(e); await pg.stop(); process.exit(1); });
 const sql = postgres("postgres://postgres:pw@localhost:54329/postgres", { onnotice: () => {},
   types: { bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) } } });
-for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos"]) {
+for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos", "011_reviews", "012_venues_big"]) {
   await sql.unsafe(readFileSync(`supabase/migrations/${f}.sql`, "utf8"));
 }
 const STATIONS = [
@@ -31,7 +31,7 @@ const tg = async (method: string, p: any) => {
   if (method === "sendPoll") return { message_id: ++mid, poll: { id: "poll" + mid } };
   return true;
 };
-const env = { webhookSecret: "s", functionUrl: "x", loadStations: async () => STATIONS, placesUrl: "https://example.org/places.html" };
+const env = { buttonIcons: false, webhookSecret: "s", functionUrl: "x", loadStations: async () => STATIONS, placesUrl: "https://example.org/places.html" };
 const bot = new Bot({ sql, tg, now: () => t, env });
 const G = { id: -1001, type: "supergroup", title: "Друзья" };
 const U = { ann: { id: 1, first_name: "Anna" }, tai: { id: 2, first_name: "TV" }, ali: { id: 3, first_name: "Алина" }, out: { id: 4, first_name: "Чужой" } };
@@ -87,7 +87,10 @@ check("фраза про дедлайн и «до 19 у компа» не поп
 check("про Алину честно: время не нашла, просим написать", /Нет данных по времени: Алина/.test(s1));
 check("место: станции участников и упомянутое заведение", /TV — Сокол/.test(s1) && /Алина — Курская/.test(s1) && /Surf Coffee · Anna/.test(s1), s1);
 const kb1 = sum1.reply_markup.inline_keyboard;
-check("кнопки: варианты времени, места, обновить, напоминания", kb1[0][0].callback_data.startsWith("ts:") && kb1[1][0].callback_data.startsWith("vc:") && kb1[2][0].callback_data.startsWith("co:"));
+const cbs = kb1.flat().map((b: any) => b.callback_data);
+check("кнопки: варианты времени, места, формат и бюджет, обновить, напоминания", kb1[0][0].callback_data.startsWith("ts:") &&
+  ["vc:", "pd:", "pn:", "co:", "rs:"].every((p) => cbs.some((c: string) => c.startsWith(p))), cbs);
+check("в сводке чек-лист и «Следующий шаг»", /Чек-лист/.test(s1) && /✅ Участники — 3 в опросе/.test(s1) && /▫️ Бюджет/.test(s1) && /Следующий шаг:/.test(s1), s1);
 
 // 5. Права и повторная сводка
 await press(U.out, `ts:${r1.id}:0`, sum1Id);
@@ -101,7 +104,7 @@ await press(U.ali, `vc:${r1.id}:0`, sumId);
 const car = last(); const carId = mid;
 check("карусель: первым идёт место, которое предлагали в чате, есть ◀️ ▶️ и «Все подборки»",
   /Surf Coffee/.test(plain(car.text)) && /Предложил\(а\) в чате: Anna/.test(plain(car.text)) && car.reply_markup.inline_keyboard[0].length === 3 &&
-  car.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.url === env.placesUrl)), car.text);
+  car.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.url?.startsWith(env.placesUrl) && /Изучить подробнее/.test(b.text))), car.text);
 await press(U.ali, `vc:${r1.id}:1`, carId);
 const car2 = last("editMessageText");
 check("▶️ листает в том же сообщении", car2.message_id === carId && car2.reply_markup.inline_keyboard[0][1].text.startsWith("2 /") && !/Surf Coffee/.test(plain(car2.text)));
@@ -113,6 +116,37 @@ const carBar = [...out].reverse().find((o) => o.method === "editMessageText" && 
 check("фильтр «Бары» показывает только бары", /· бар/.test(plain(carBar.text)) && carBar.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.text === "✓ 🍸 Бары")), carBar.text);
 await press(U.ali, `vk:${r1.id}:all`, carId);
 check("закрытые места (по Яндекс Картам) не предлагаются", (await sql`select count(*)::int n from venues where not is_active`)[0].n === 5);
+
+// 6б. Бюджет, «Ещё 12», большая база мест с Яндекс Карт
+const imp = await handleRequest(new Request("http://x/sobralis/import?key=s", { method: "POST", body: JSON.stringify(
+  Array.from({ length: 30 }, (_, k) => ({ ya_id: String(900000 + k), name: `Тестовая кофейня ${k}`, address: `ул. Тестовая, ${k}`, metro: "Белорусская",
+    lat: 55.777 + k / 2000, lng: 37.582, kind: k % 3 === 0 ? "bar" : "coffee", category: k % 3 === 0 ? "бар" : "кофейня",
+    avg_check: k % 2 ? "1500–2000 ₽" : "300–500 ₽", rating: 4.5, reviews: 100 + k, snippet: "Уютно и спокойно" })),
+) }), bot);
+const impJ = await imp.json();
+const imp2 = await (await handleRequest(new Request("http://x/sobralis/import?key=s", { method: "POST", body: "d=" + JSON.stringify([{ ya_id: "900000", name: "Тестовая кофейня 0", kind: "coffee", avg_check: "300–500 ₽", rating: 4.9 }]) }), bot)).json();
+check("/import принимает и форму браузера (d=…): повторная загрузка обновляет, а не дублирует", imp2.updated === 1 && imp2.added === 0, imp2);
+check("/import загружает места с Яндекс Карт и считает ценовой сегмент по среднему чеку", impJ.added === 30 &&
+  (await sql`select price_level from venues where ya_id = '900001'`)[0].price_level === 2 && (await sql`select price_level from venues where ya_id = '900000'`)[0].price_level === 1, impJ);
+await press(U.ali, `pq:${r1.id}:1:c`, carId);
+const carCheap = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
+check("фильтр «Недорого» показывает места до 1000 ₽, со средним чеком", /💰 300–500 ₽/.test(plain(carCheap.text)) &&
+  carCheap.reply_markup.inline_keyboard.flat().some((b: any) => b.text === "✓ 💸 Недорого"), carCheap.text);
+await press(U.ali, `pq:${r1.id}:all:c`, carId);
+const carAll = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
+const moreBtn = carAll.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data?.startsWith("vm:"));
+check("если мест больше 12 — кнопка «➕ Ещё»", !!moreBtn && carAll.reply_markup.inline_keyboard[0][1].text === "1 / 12", carAll.reply_markup.inline_keyboard[0]);
+await press(U.ali, `vm:${r1.id}`, carId);
+const carMore = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
+check("«Ещё» показывает следующие 12 (13 / 24)", carMore.reply_markup.inline_keyboard[0][1].text === "13 / 24", carMore.reply_markup.inline_keyboard[0]);
+const full = carMore.reply_markup.inline_keyboard.flat().find((b: any) => b.url);
+check("«Изучить подробнее» ведёт на страницу мест рядом с центром встречи", /Изучить подробнее · \d+ мест/.test(full.text) && /lat=55\.\d+&lng=37\.\d+&near=/.test(full.url), full);
+await press(U.ali, `vc:${r1.id}:0`, carId);
+
+const iconBot = new Bot({ sql, tg, now: () => t, env: { ...env, buttonIcons: true } });
+const ik = iconBot.iconize({ reply_markup: { inline_keyboard: [[{ text: "📍 Места", callback_data: "x" }, { text: "✓ 🔄 Обновить", callback_data: "y" }, { text: "◀️", callback_data: "z" }]] } });
+check("премиум-эмодзи на кнопках: эмодзи из подписи становится иконкой из набора", ik.reply_markup.inline_keyboard[0][0].text === "Места" &&
+  ik.reply_markup.inline_keyboard[0][0].icon_custom_emoji_id === "5908815967734995549" && ik.reply_markup.inline_keyboard[0][1].text === "✓ Обновить" && ik.reply_markup.inline_keyboard[0][2].text === "◀️", ik.reply_markup.inline_keyboard[0]);
 
 // 7. Голосование всех участников → встреча назначается, когда проголосовали все
 const GU = { id: 5, first_name: "Гость" };
@@ -178,6 +212,44 @@ res = await bot.tick();
 const r2 = (await sql`select * from rounds where number = 2`)[0];
 check("на следующий день после встречи бот сам начинает новое планирование с опросом", res.rounds === 1 && !!r2 && last("sendPoll").question.includes("Обсуждаем дз"));
 
+// 9б. Отзывы после встречи → рейтинг наших пользователей → модерация мест
+const rr = (await sql`select * from rounds where id = ${r1.id}`)[0];
+const ask = out.find((o) => o.method === "sendMessage" && /Как прошла встреча/.test(plain(o.text ?? "")));
+check("на следующий день бот спрашивает «Как прошла встреча?» с оценкой места и атмосферы",
+  !!ask && !!rr.review_message_id && ask.reply_markup.inline_keyboard[1].length === 5 && ask.reply_markup.inline_keyboard[3].length === 5, ask?.text);
+const rvId = rr.review_message_id;
+await press(U.ann, `rv:${r1.id}:p:5`, rvId);
+await press(U.ann, `rv:${r1.id}:a:4`, rvId);
+await press(U.tai, `rv:${r1.id}:p:4`, rvId);
+await press(U.out, `rv:${r1.id}:p:1`, rvId);
+check("оценивать могут только участники встречи", /участники встречи/.test(last("answerCallbackQuery").text) && (await sql`select count(*)::int n from reviews`)[0].n === 2);
+const edRv = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === rvId);
+check("в сообщении видно, кто уже оценил", /Оценили: 2 из 4 · Anna, TV/.test(plain(edRv?.text)), edRv?.text);
+await bot.handleUpdate({ message: { message_id: ++umid, chat: G, from: U.tai, text: "Уютно, вкусный кофе, но официант нас долго не замечал",
+  reply_to_message: { message_id: rvId, from: { id: 999, is_bot: true } } } });
+const rvTai = (await sql`select * from reviews where user_id = 2`)[0];
+check("комментарий ответом сохраняется, бот ставит 🙏 и понимает, что это разовый случай (официант)",
+  rvTai?.comment?.includes("официант") && rvTai.issue === "one_off" && last("setMessageReaction")?.message_id === umid, rvTai);
+await press(U.ann, `vk:${r2.id}:top`, 1);
+const topCar = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === 1);
+check("в карусели «Топ наших пользователей»: рейтинг, число оценок и отзывы", /Surf Coffee/.test(plain(topCar.text)) && /⭐ 4,5 из 5 · 2 оценки/.test(plain(topCar.text)) && /официант/.test(plain(topCar.text)), topCar.text);
+await say(U.ann, "/top");
+check("/top — топ мест от наших пользователей", /Топ мест от наших пользователей/.test(plain(last().text)) && /Surf Coffee/.test(plain(last().text)));
+// модерация: жалобы разных компаний
+const kab = (await sql`select id from venues where name = 'Кабинет 3.14'`)[0].id;
+const complain = async (chat: number, user: number, issue: string) => {
+  await sql`insert into reviews (round_id, venue_id, chat_id, user_id, name, place_score, issue) values (${r1.id}, ${kab}, ${chat}, ${user}, 'x', 1, ${issue})`;
+  await bot.moderate(kab);
+};
+await complain(2001, 101, "one_off");
+check("разовый случай (ЧП, официант) не портит место", (await sql`select moderation from venues where id = ${kab}`)[0].moderation === "ok");
+await complain(2002, 102, "systemic");
+check("системная жалоба одной компании → место «на проверке» и ниже в выдаче", (await sql`select moderation from venues where id = ${kab}`)[0].moderation === "watch");
+await complain(2003, 103, "systemic");
+await complain(2004, 104, "systemic");
+const kv = (await sql`select * from venues where id = ${kab}`)[0];
+check("системные жалобы от 3 разных компаний → место скрыто автоматически", kv.moderation === "hidden" && kv.is_active === false && /3 компаний/.test(kv.moderation_note), kv.moderation_note);
+
 // 10. Напоминание, пока не договорились — раз в день
 t = new Date("2026-12-12T09:30:00Z"); // 12:30 МСК, прошло < суток
 res = await bot.tick();
@@ -231,6 +303,7 @@ const venues = await (await handleRequest(new Request("http://x/sobralis/venues"
 check("/venues отдаёт подборку для страницы мест", Array.isArray(venues) && venues.length >= 45 && venues[0].source_url);
 const met = await (await handleRequest(new Request("http://x/sobralis/metrics?test=1"), bot)).json();
 console.log(JSON.stringify(met.metrics.map((x: any) => [x.id, x.value, x.n])));
+check("метрики отзывов: доля встреч с отзывом и средняя оценка", met.metrics.find((x: any) => x.id === "review_rate")?.value === 100 && met.metrics.find((x: any) => x.id === "place_score")?.n >= 2);
 check("метрики v3 считаются из таблиц", met.metrics.find((x: any) => x.id === "poll_rate").value === 88 &&
   met.metrics.find((x: any) => x.id === "place_rate").value === 100 && met.metrics.find((x: any) => x.id === "collects_per_meeting").value != null, met.metrics.map((x: any) => [x.id, x.value, x.n]));
 
