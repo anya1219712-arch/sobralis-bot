@@ -311,6 +311,7 @@ function mergeParsed(old, neu, additive) {
 }
 
 // supabase/functions/sobralis/places.ts
+var KINDS = { coffee: "\u2615 \u041A\u043E\u0444\u0435\u0439\u043D\u0438 \u0438 \u043A\u0430\u0444\u0435", restaurant: "\u{1F37D} \u0420\u0435\u0441\u0442\u043E\u0440\u0430\u043D\u044B", bar: "\u{1F378} \u0411\u0430\u0440\u044B" };
 var FORMATS = { work: "\u{1F4BC} \u0420\u0430\u0431\u043E\u0447\u0430\u044F", friends: "\u{1F942} \u0414\u0440\u0443\u0436\u0435\u0441\u043A\u0430\u044F", party: "\u{1F389} \u0422\u0443\u0441\u043E\u0432\u043A\u0430" };
 var VIBES = { quiet: "\u{1F92B} \u0422\u0438\u0445\u043E", cozy: "\u{1F6CB} \u0423\u044E\u0442\u043D\u043E", trendy: "\u2728 \u041C\u043E\u0434\u043D\u043E, \u043D\u043E\u0432\u043E\u0435", loud: "\u{1F50A} \u0428\u0443\u043C\u043D\u043E, \u0432\u0435\u0441\u0435\u043B\u043E" };
 var norm2 = (s) => s.toLowerCase().replace(/ё/g, "\u0435").replace(/[«»"'.,!?()]/g, " ").replace(/-/g, " ").replace(/\s+/g, " ").trim();
@@ -373,6 +374,7 @@ function rankVenues(venues, stations, mid, format, vibe, exclude = []) {
   return out.sort((a, b) => a.score - b.score);
 }
 function yandexMapsUrl(v, city = "\u041C\u043E\u0441\u043A\u0432\u0430") {
+  if (v.maps_url) return v.maps_url;
   return `https://yandex.ru/maps/?text=${encodeURIComponent(`${v.name} ${v.address ?? ""} ${city}`.trim())}`;
 }
 var MON = ["\u044F\u043D\u0432", "\u0444\u0435\u0432", "\u043C\u0430\u0440", "\u0430\u043F\u0440", "\u043C\u0430\u044F", "\u0438\u044E\u043D", "\u0438\u044E\u043B", "\u0430\u0432\u0433", "\u0441\u0435\u043D", "\u043E\u043A\u0442", "\u043D\u043E\u044F", "\u0434\u0435\u043A"];
@@ -391,6 +393,7 @@ async function fetchMoscowStations(fetcher = fetch) {
 }
 
 // supabase/functions/sobralis/bot.ts
+var KIND_ONE = { coffee: "\u043A\u043E\u0444\u0435\u0439\u043D\u044F", restaurant: "\u0440\u0435\u0441\u0442\u043E\u0440\u0430\u043D", bar: "\u0431\u0430\u0440" };
 var TZ_OFFSET_MIN = 3 * 60;
 var PARTS = {
   m: ["\u0443\u0442\u0440\u043E", [9 * 60, 12 * 60]],
@@ -451,6 +454,12 @@ var EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?
 function premiumize(html) {
   return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
 }
+var slotKey = (s) => `${s.dow}-${s.start}`;
+function tally(vs, kind) {
+  const m = /* @__PURE__ */ new Map();
+  for (const v of vs) if (v.kind === kind) m.set(v.option, [...m.get(v.option) ?? [], v.name]);
+  return m;
+}
 var Bot = class {
   sql;
   tg;
@@ -471,7 +480,7 @@ var Bot = class {
   premium = true;
   // выключается сам, если Telegram не разрешает премиум-эмодзи
   async send(chatId, text, extra = {}) {
-    const base = { chat_id: chatId, parse_mode: "HTML", disable_web_page_preview: true, ...extra };
+    const base = { chat_id: chatId, parse_mode: "HTML", ...extra.link_preview_options ? {} : { disable_web_page_preview: true }, ...extra };
     if (this.premium && this.env.premiumEmoji !== false) {
       try {
         return await this.tg("sendMessage", { ...base, text: premiumize(text) });
@@ -483,7 +492,7 @@ var Bot = class {
     return this.tg("sendMessage", { ...base, text });
   }
   async edit(chatId, messageId, text, extra = {}) {
-    const base = { chat_id: chatId, message_id: messageId, parse_mode: "HTML", disable_web_page_preview: true, ...extra };
+    const base = { chat_id: chatId, message_id: messageId, parse_mode: "HTML", ...extra.link_preview_options ? {} : { disable_web_page_preview: true }, ...extra };
     if (this.premium && this.env.premiumEmoji !== false) {
       try {
         return await this.tg("editMessageText", { ...base, text: premiumize(text) });
@@ -838,6 +847,7 @@ ${this.peopleLine(await this.participants(r.id))}
     place.ranked = [...mentionedIds, ...ranked.map((x) => x.venue.id).filter((id) => !mentionedIds.includes(id))].slice(0, 12);
     place.km = Object.fromEntries(ranked.map((x) => [x.venue.id, Math.round(x.km * 10) / 10]));
     place.center = pts.length ? nearestStation(mid, stations).name : null;
+    place.mid = pts.length ? mid : null;
     await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)}, place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.event("collect_requested", {
       chat: chatId,
@@ -900,6 +910,8 @@ ${this.peopleLine(await this.participants(r.id))}
     const slots = r.proposed_slots ?? [];
     const place = r.place ?? {};
     const names = new Map(ps.map((p) => [p.user_id, p.name]));
+    const vs = await this.votes(r.id);
+    const vt = tally(vs, "time"), vpl = tally(vs, "place");
     let t = `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB \xB7 \u0441\u0432\u043E\u0434\u043A\u0430</b>
 
 \u{1F465} <b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b>
@@ -917,8 +929,10 @@ ${this.peopleLine(ps)}
     else if (!slots.length) t += `<i>\u041F\u043E\u043A\u0430 \u043C\u0430\u043B\u043E \u0434\u0430\u043D\u043D\u044B\u0445. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440, \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \u2014 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
 `;
     else t += slots.map((s, i) => {
-      const who = s.who.length === s.total ? "<i>\u0432\u0441\u0435\u043C \u0443\u0434\u043E\u0431\u043D\u043E</i>" : `<i>${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
-      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(r.created_at, s)}</b>` : slotText(r.created_at, s)} \u2014 ${who}`;
+      const who = s.who.length === s.total ? "<i>\u043C\u043E\u0433\u0443\u0442 \u0432\u0441\u0435</i>" : `<i>\u043C\u043E\u0433\u0443\u0442 ${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
+      const v = vt.get(slotKey(s)) ?? [];
+      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(r.created_at, s)}</b>` : slotText(r.created_at, s)} \u2014 ${who}` + (v.length ? `
+      \u2705 <b>${v.length}</b> \xB7 ${v.map(esc).join(", ")}` : "");
     }).join("\n") + "\n";
     t += `
 \u{1F4CD} <b>\u041C\u0435\u0441\u0442\u043E</b>
@@ -939,7 +953,18 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
       if (place.format || place.vibe) det.push(`<b>\u0424\u043E\u0440\u043C\u0430\u0442</b> \xB7 ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" \xB7 ")}`);
       if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>
 `;
-      if (!st.length && !place.mentioned?.length) t += `<i>\u041C\u0435\u0441\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443 \u0438\u043B\u0438 \xAB\u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB.</i>
+      if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>\u041C\u0435\u0441\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443 \u0438\u043B\u0438 \xAB\u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB.</i>
+`;
+      if (vpl.size) {
+        const ids = [...vpl.keys()].filter((k) => k !== "none").map(Number);
+        const vn = ids.length ? await this.sql`select id, name from venues where id in ${this.sql(ids)}` : [];
+        t += [...vpl.entries()].sort((a, b) => b[1].length - a[1].length).map(([k, who]) => `\u2705 <b>${k === "none" ? "\u0420\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438" : esc(vn.find((x) => String(x.id) === k)?.name ?? "\u043C\u0435\u0441\u0442\u043E")}</b> \xB7 ${who.length} \u2014 ${who.map(esc).join(", ")}`).join("\n") + "\n";
+      }
+    }
+    if (r.status === "collecting" && slots.length) {
+      const st2 = await this.voteState(r.id);
+      t += `
+<i>\u0413\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u043D\u0438\u0436\u0435 \u2014 \u043C\u043E\u0436\u043D\u043E \u0437\u0430 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432. \u041F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438: ${st2.votedBoth} \u0438\u0437 ${st2.active}. \u041D\u0430\u0437\u043D\u0430\u0447\u0443 \u0432\u0441\u0442\u0440\u0435\u0447\u0443, \u043A\u043E\u0433\u0434\u0430 \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u044E\u0442 \u0432\u0441\u0435${st2.canFix ? " \u2014 \u0438\u043B\u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C\xBB" : ""}.</i>
 `;
     }
     if (an.via === "llm") t += `
@@ -951,11 +976,16 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
     const place = r.place ?? {};
     const slots = r.proposed_slots ?? [];
     const rows = [];
-    if (!r.picked_slot && slots.length) rows.push(slots.map((s, i) => [`${i === 0 ? "\u2B50 " : ""}${DAY_SHORT[s.dow]} ${fmtTime(s.start)}`, `ts:${r.id}:${i}`]));
+    const vs = await this.votes(r.id);
+    const vt = tally(vs, "time"), vpl = tally(vs, "place");
+    const n = (x) => x?.length ? ` \xB7 ${x.length}` : "";
+    if (!r.picked_slot && slots.length) rows.push(slots.map((s, i) => [`${i === 0 ? "\u2B50 " : ""}${DAY_SHORT[s.dow]} ${fmtTime(s.start)}${n(vt.get(slotKey(s)))}`, `ts:${r.id}:${i}`]));
     if (!place.chosen) {
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
-      rows.push([[`\u{1F4CD} \u041C\u0435\u0441\u0442\u0430${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], has ? ["\u{1F91D} \u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438", `pn:${r.id}`] : ["\u{1F4AC} \u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E", `pd:${r.id}`]]);
+      rows.push([[`\u{1F4CD} \u041C\u0435\u0441\u0442\u0430${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], [`\u{1F91D} \u0420\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438${n(vpl.get("none"))}`, `pn:${r.id}`]]);
+      if (!has) rows.push([["\u{1F4AC} \u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E", `pd:${r.id}`]]);
     }
+    if (r.status === "collecting" && (await this.voteState(r.id)).canFix) rows.push([["\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C", `fx:${r.id}`]]);
     rows.push([["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F", `rs:${r.id}`]]);
     return this.kb(rows);
   }
@@ -979,7 +1009,12 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
     const { r, m } = await this.roundCtx(roundId);
     const place = r.place ?? {};
     let ids = place.ranked ?? [];
-    if (!ids.length) {
+    if (place.kind) {
+      const all = await this.sql`select * from venues where is_active and city = 'Москва' and kind = ${place.kind}`;
+      const ranked = rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? void 0, place.vibe ?? void 0).map((x) => x.venue.id);
+      const first = ids.filter((id) => ranked.includes(id));
+      ids = [...first, ...ranked.filter((id) => !first.includes(id))].slice(0, 12);
+    } else if (!ids.length) {
       const venues = await this.sql`select * from venues where is_active and city = 'Москва'`;
       ids = rankVenues(venues, await this.stations(), midpoint([]), place.format ?? void 0, place.vibe ?? void 0).map((x) => x.venue.id).slice(0, 12);
       place.ranked = ids;
@@ -990,18 +1025,21 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
     const [v] = await this.sql`select * from venues where id = ${ids[i]}`;
     const by = (place.mentioned ?? []).find((x) => x.id === v.id)?.by;
     const km = place.km?.[v.id];
-    const text = `\u{1F4CD} <b>${esc(v.name)}</b>
+    const voters = tally(await this.votes(r.id), "place").get(String(v.id)) ?? [];
+    const text = `\u{1F4CD} <b>${esc(v.name)}</b>${v.category || v.kind ? ` \xB7 <i>${esc(v.category ?? KIND_ONE[v.kind] ?? "")}</i>` : ""}
 \u043C. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` + (km != null && place.center ? ` \xB7 <i>~${String(km).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0446\u0435\u043D\u0442\u0440\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0438</i>` : "") + `
 ` + (by ? `\u{1F4AC} <i>\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u043B(\u0430) \u0432 \u0447\u0430\u0442\u0435: ${esc(by)}</i>
+` : "") + (voters.length ? `\u2705 <b>\u0417\u0430 \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E \xB7 ${voters.length}</b> \u2014 ${voters.map(esc).join(", ")}
 ` : "") + `<blockquote>${esc(v.description)}</blockquote>
 ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")}
 
 <a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a> \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "\u25C0\uFE0F", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "\u25B6\uFE0F", callback_data: `vc:${r.id}:${i + 1}` }],
-      [{ text: "\u2705 \u0412\u044B\u0431\u0440\u0430\u0442\u044C", callback_data: `vp:${r.id}:${v.id}` }],
+      [{ text: `\u{1F44D} \u0413\u043E\u043B\u043E\u0441\u0443\u044E \u0437\u0430 \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E${voters.length ? ` \xB7 ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
+      Object.entries({ "": "\u0412\u0441\u0435", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `\u2713 ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
       ...this.env.placesUrl ? [[{ text: "\u0412\u0441\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0438", url: this.env.placesUrl }]] : []
-    ] } };
+    ] }, ...v.photo_url ? { link_preview_options: { url: v.photo_url, prefer_large_media: true, show_above_text: true } } : {} };
     if (messageId) return this.edit(m.chat_id, messageId, text, kb);
     const prev = await this.session(`car:${r.id}`);
     if (prev?.id) await this.del(m.chat_id, prev.id);
@@ -1016,7 +1054,7 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
     const from = cb.from;
     const chatId = cb.message?.chat?.id;
     const msgId = cb.message?.message_id;
-    const [kind, a, b] = data.split(":");
+    const [kind, a, b, c] = data.split(":");
     if (kind === "noop") return this.answer(cb.id);
     const ctx = a && a.length === 36 ? await this.roundCtx(a).catch(() => null) : null;
     if (!ctx) return this.answer(cb.id, "\u042D\u0442\u043E \u0443\u0436\u0435 \u043D\u0435\u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u043E", false);
@@ -1030,6 +1068,13 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
       case "vc":
         await this.answer(cb.id);
         return this.showCarousel(r.id, Number(b), msgId === r.summary_message_id ? null : msgId);
+      case "vk": {
+        const place = r.place ?? {};
+        place.kind = b === "all" ? null : b;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.answer(cb.id);
+        return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
+      }
       case "pd": {
         await this.answer(cb.id);
         const place = r.place ?? {};
@@ -1051,36 +1096,44 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
         await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
         return this.answer(cb.id);
       }
-      case "ts": {
-        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u043E\u043F\u0440\u043E\u0441\u0430 \u2014 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
-        const slot = r.proposed_slots?.[Number(b)];
-        if (!slot) return this.answer(cb.id, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442 \u0443\u0441\u0442\u0430\u0440\u0435\u043B \u2014 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0432\u043E\u0434\u043A\u0443", true);
-        await this.sql`update rounds set picked_slot = ${this.sql.json(slot)} where id = ${r.id}`;
-        await this.event("slot_picked", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { slot } });
-        if ((r.place ?? {}).chosen) return this.finalize(r.id, from);
-        await this.renderSummary(r.id);
-        return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0432\u044B\u0431\u0440\u0430\u043D\u043E. \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u043C\u0435\u0441\u0442\u043E \u2014 \xAB\u041C\u0435\u0441\u0442\u0430\xBB \u0438\u043B\u0438 \xAB\u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438\xBB.", true);
-      }
+      case "ts":
       case "vp":
       case "pn": {
-        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u043E\u043F\u0440\u043E\u0441\u0430 \u2014 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
-        const place = r.place ?? {};
-        if (kind === "pn") {
-          place.chosen = "none";
-          place.chosen_name = null;
-        } else {
-          const [v] = await this.sql`select * from venues where id = ${Number(b)}`;
+        if (r.status !== "collecting") return this.answer(cb.id, "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u0443\u0436\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u2014 \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043C\u043E\u0436\u043D\u043E \u043A\u043D\u043E\u043F\u043A\u043E\u0439 \u0432 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435", true);
+        const denied = await this.joinByVote(r, from, ps);
+        if (denied) return this.answer(cb.id, denied, true);
+        let option;
+        if (kind === "ts") {
+          const slot = r.proposed_slots?.[Number(b)];
+          if (!slot) return this.answer(cb.id, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442 \u0443\u0441\u0442\u0430\u0440\u0435\u043B \u2014 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0432\u043E\u0434\u043A\u0443", true);
+          option = slotKey(slot);
+        } else if (kind === "pn") option = "none";
+        else {
+          const [v] = await this.sql`select id from venues where id = ${Number(b)}`;
           if (!v) return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E", true);
-          place.chosen = v.id;
-          place.chosen_name = `${v.name}, \u043C. ${v.metro}`;
-          place.chosen_url = yandexMapsUrl(v);
+          option = String(v.id);
         }
-        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        await this.event("place_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { place: place.chosen_name ?? "\u0441\u0430\u043C\u0438" } });
-        if (msgId !== r.summary_message_id && kind === "vp") await this.del(chatId, msgId);
-        if (r.picked_slot) return this.finalize(r.id, from);
+        const k = kind === "ts" ? "time" : "place";
+        const on = await this.toggleVote(r, from, k, option);
+        await this.event(kind === "ts" ? "slot_picked" : "place_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { option, on } });
+        if (await this.autoFinalize(r.id, from)) return this.answer(cb.id, "\u0412\u0441\u0435 \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438 \u2014 \u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430");
+        if (kind === "vp" && msgId !== r.summary_message_id) await this.showCarousel(r.id, Number(c ?? 0), msgId);
         await this.renderSummary(r.id);
-        return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043E. \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u0432\u0440\u0435\u043C\u044F \u2014 \u0432 \u0441\u0432\u043E\u0434\u043A\u0435.", true);
+        return this.answer(cb.id, on ? "\u0413\u043E\u043B\u043E\u0441 \u0443\u0447\u0442\u0451\u043D. \u041C\u043E\u0436\u043D\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u0442\u044C \u0438 \u0434\u0440\u0443\u0433\u0438\u0435 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B" : "\u0413\u043E\u043B\u043E\u0441 \u0441\u043D\u044F\u0442");
+      }
+      case "fx": {
+        if (r.status !== "collecting") return this.answer(cb.id, "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u0443\u0436\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430", true);
+        if (!isMember) return this.answer(cb.id, "\u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u043E\u043F\u0440\u043E\u0441\u0430", true);
+        const st = await this.voteState(r.id);
+        if (!st.canFix) return this.answer(cb.id, "\u041D\u0443\u0436\u043D\u044B \u0433\u043E\u043B\u043E\u0441\u0430 \u0431\u043E\u043B\u044C\u0448\u0435 \u043F\u043E\u043B\u043E\u0432\u0438\u043D\u044B \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432", true);
+        await this.answer(cb.id, "\u041D\u0430\u0437\u043D\u0430\u0447\u0430\u044E \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C");
+        return this.finalizeByVotes(r.id, from);
+      }
+      case "ed": {
+        if (r.status !== "confirmed") return this.answer(cb.id, "\u042D\u0442\u043E \u0443\u0436\u0435 \u043D\u0435\u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u043E", true);
+        if (!isMember) return this.answer(cb.id, "\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u043C\u043E\u0433\u0443\u0442 \u0435\u0451 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438", true);
+        await this.answer(cb.id, "\u0413\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0435 \u0441\u043D\u043E\u0432\u0430 \u043E\u0442\u043A\u0440\u044B\u0442\u043E");
+        return this.reopen(r.id, from);
       }
       case "rs":
         await this.answer(cb.id);
@@ -1111,6 +1164,98 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
       }
     }
     return this.answer(cb.id);
+  }
+  // ---------- голосование за время и место ----------
+  async votes(roundId) {
+    return await this.sql`select user_id, name, kind, option from votes where round_id = ${roundId} order by created_at`;
+  }
+  /** Голосовать может любой в чате: кто не отмечался в опросе — становится участником («Иду»). */
+  // deno-lint-ignore no-explicit-any
+  async joinByVote(r, from, ps) {
+    const me = ps.find((p) => p.user_id === from.id);
+    if (me?.status === "no") return "\u0412\u044B \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0438 \xAB\u041D\u0435 \u0441\u043C\u043E\u0433\u0443\xBB. \u041F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0432 \u043E\u043F\u0440\u043E\u0441\u0435, \u0435\u0441\u043B\u0438 \u043F\u043B\u0430\u043D\u044B \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C";
+    if (me) return null;
+    await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at)
+      values (${r.id}, ${from.id}, ${nameOf(from)}, 'going', ${r.is_test}, ${this.now()}) on conflict (round_id, user_id) do nothing`;
+    const { m } = await this.roundCtx(r.id);
+    if (r.pin_message_id) await this.edit(m.chat_id, r.pin_message_id, await this.plashkaText(r.id)).catch(() => null);
+    return null;
+  }
+  /** Нажал — голос учтён, нажал ещё раз — снят. Атомарно: параллельные нажатия не мешают друг другу. */
+  // deno-lint-ignore no-explicit-any
+  async toggleVote(r, from, kind, option) {
+    const del = await this.sql`delete from votes where round_id = ${r.id} and user_id = ${from.id} and kind = ${kind} and option = ${option} returning 1`;
+    if (del.length) return false;
+    await this.sql`insert into votes (round_id, user_id, name, kind, option, is_test) values (${r.id}, ${from.id}, ${nameOf(from)}, ${kind}, ${option}, ${r.is_test})
+      on conflict do nothing`;
+    return true;
+  }
+  async voteState(roundId) {
+    const ps = (await this.participants(roundId)).filter((p) => p.status !== "no");
+    const vs = await this.votes(roundId);
+    const t = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
+    const pl = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
+    const active = ps.length;
+    const votedTime = ps.filter((p) => t.has(p.user_id)).length;
+    const votedBoth = ps.filter((p) => t.has(p.user_id) && pl.has(p.user_id)).length;
+    return { active, votedTime, votedBoth, all: active > 0 && votedBoth === active, canFix: active > 0 && votedTime * 2 > active };
+  }
+  async autoFinalize(roundId, from) {
+    const st = await this.voteState(roundId);
+    if (!st.all) return false;
+    await this.finalizeByVotes(roundId, from);
+    return true;
+  }
+  /** Победитель — вариант с наибольшим числом голосов; при равенстве — тот, что выше в сводке. */
+  // deno-lint-ignore no-explicit-any
+  async finalizeByVotes(roundId, from) {
+    const { r } = await this.roundCtx(roundId);
+    const slots = r.proposed_slots ?? [];
+    const vs = await this.votes(r.id);
+    const vt = tally(vs, "time"), vpl = tally(vs, "place");
+    const slot = [...slots].map((s, i) => ({ s, i, n: vt.get(slotKey(s))?.length ?? 0 })).sort((a, b) => b.n - a.n || a.i - b.i)[0];
+    if (!slot || !slot.n) return;
+    const place = r.place ?? {};
+    const order = [...(place.ranked ?? []).map(String), "none"];
+    const top = [...vpl.entries()].sort((a, b) => b[1].length - a[1].length || (order.indexOf(a[0]) + 999) % 999 - (order.indexOf(b[0]) + 999) % 999)[0];
+    if (top && top[0] !== "none") {
+      const [v] = await this.sql`select * from venues where id = ${Number(top[0])}`;
+      if (v) {
+        place.chosen = v.id;
+        place.chosen_name = `${v.name}, \u043C. ${v.metro}`;
+        place.chosen_url = yandexMapsUrl(v);
+      }
+    } else {
+      place.chosen = "none";
+      place.chosen_name = null;
+      place.chosen_url = null;
+    }
+    const st = await this.voteState(r.id);
+    place.decided = st.all ? `\u0420\u0435\u0448\u0438\u043B\u0438 \u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0435\u043C: \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438 \u0432\u0441\u0435 ${st.active}.` : `\u041D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u043E \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C: ${st.votedTime} \u0438\u0437 ${st.active}${from ? ` \xB7 \u043D\u0430\u0436\u0430\u043B(\u0430) ${nameOf(from)}` : ""}.`;
+    await this.sql`update rounds set picked_slot = ${this.sql.json(slot.s)}, place = ${this.sql.json(place)} where id = ${r.id}`;
+    return this.finalize(r.id, from);
+  }
+  /** Пересобрать назначенную встречу: голоса сохраняются, их можно поменять. */
+  // deno-lint-ignore no-explicit-any
+  async reopen(roundId, from) {
+    const { r, m } = await this.roundCtx(roundId);
+    const place = r.place ?? {};
+    const cardId = place.card_id;
+    for (const k of ["chosen", "chosen_name", "chosen_url", "card_id", "decided"]) delete place[k];
+    const [upd] = await this.sql`update rounds set status = 'collecting', confirmed_slot = null, confirmed_at = null, event_at = null, picked_slot = null,
+      day_reminded_at = null, next_round_at = null, place = ${this.sql.json(place)} where id = ${r.id} and status = 'confirmed' returning id`;
+    if (!upd) return;
+    await this.sql`update meetings set status = 'active' where id = ${m.id}`;
+    if (cardId) {
+      await this.tg("unpinChatMessage", { chat_id: m.chat_id, message_id: cardId }).catch(() => null);
+      await this.del(m.chat_id, cardId);
+    }
+    await this.event("meeting_reopened", { chat: m.chat_id, meeting: m.id, round: r.id, user: from?.id, test: r.is_test });
+    const sent = await this.send(m.chat_id, `\u270F\uFE0F <b>${esc(nameOf(from))}</b> \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u0435\u0442 \u043F\u0435\u0440\u0435\u0441\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0443.
+
+` + await this.summaryText(r.id), await this.summaryKb(r.id));
+    await this.sql`update rounds set summary_message_id = ${sent.message_id} where id = ${r.id}`;
+    await this.tg("pinChatMessage", { chat_id: m.chat_id, message_id: sent.message_id, disable_notification: true }).catch(() => null);
   }
   formatKb(roundId, place) {
     const mark = (on, t) => (on ? "\u2713 " : "") + t;
@@ -1179,6 +1324,7 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
 \u{1F5D3} <b>${slotText(r.created_at, slot, true)}</b>
 ` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}
 ` : "") + (going.length ? `\u{1F465} ${going.join(", ")}${maybe.length ? ` <i>+ \u043F\u043E\u0434 \u0432\u043E\u043F\u0440\u043E\u0441\u043E\u043C: ${maybe.join(", ")}</i>` : ""}
+` : "") + (r.place?.decided ? `<i>${esc(r.place.decided)}</i>
 ` : "") + `
 <i>${r.day_reminder === "off" ? "\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435 \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u043E" : `\u041D\u0430\u043F\u043E\u043C\u043D\u044E ${day}`}.${m.recurrence === "weekly" ? " \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u0443\u044E \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438." : ""}</i>`;
   }
@@ -1192,7 +1338,8 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
         [mk(r.day_reminder === "2h", "\u0417\u0430 2 \u0447"), `rd:${r.id}:2h`],
         [mk(r.day_reminder === "off", "\u041D\u0435 \u043D\u0430\u0434\u043E"), `rd:${r.id}:off`]
       ],
-      [[r.next_round_at ? "\u2713 \u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E" : "\u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E", `rw:${r.id}`]]
+      [[r.next_round_at ? "\u2713 \u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E" : "\u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E", `rw:${r.id}`]],
+      [["\u270F\uFE0F \u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u0432\u0440\u0435\u043C\u044F \u0438\u043B\u0438 \u043C\u0435\u0441\u0442\u043E", `ed:${r.id}`]]
     ]);
   }
   // deno-lint-ignore no-explicit-any
@@ -1352,7 +1499,7 @@ async function handleRequest(req, bot2) {
     return json(row.m);
   }
   if (path.endsWith("/venues")) {
-    const rows = await bot2.sql`select id, name, address, metro, formats, vibes, description, source_title, source_url, source_date::text as source_date
+    const rows = await bot2.sql`select id, name, address, metro, formats, vibes, description, source_title, source_url, source_date::text as source_date, kind, category, photo_url, maps_url
       from venues where is_active order by name`;
     return json(rows);
   }
