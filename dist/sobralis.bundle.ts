@@ -427,22 +427,25 @@ function slotText(start, s, long = false) {
 var UserError = class extends Error {
 };
 var PREMIUM_EMOJI = {
-  "\u{1F4C5}": "5413879192267805083",
-  "\u{1F5D3}": "5413879192267805083",
-  "\u23F1": "5897851045077324433",
-  "\u23F0": "5413704112220949842",
-  "\u2705": "5427009714745517609",
-  "\u270F\uFE0F": "5334673106202010226",
-  "\u{1F389}": "5436040291507247633",
-  "\u{1F44B}": "5472055112702629499",
-  "\u{1F44D}": "5469770542288478598",
-  "\u{1F465}": "5372926953978341366",
-  "\u{1F4CA}": "5431577498364158238",
-  "\u{1F615}": "5373272140499918095",
-  "\u{1F64C}": "5469645992531862101",
-  "\u{1F914}": "5370724846936267183",
-  "\u{1F9EA}": "5411512278740640309",
-  "\u26A0\uFE0F": "5447644880824181073"
+  // набор «Editor by @weddywood_ru»
+  "\u{1F4CB}": "5906878465038096232",
+  "\u{1F5D3}": "5906800373942719982",
+  "\u{1F4CD}": "5908815967734995549",
+  "\u2705": "5823716593833613465",
+  "\u{1F914}": "5823495372953098399",
+  "\u{1F645}": "5836694271310173727",
+  "\u2B50": "5821223923664033664",
+  "2\uFE0F\u20E3": "5821152399573654090",
+  "3\uFE0F\u20E3": "5821066113680676555",
+  "\u{1F389}": "5911384499911923592",
+  "\u{1F514}": "5836672482941080791",
+  "\u23F0": "5836672482941080791",
+  "\u{1F465}": "5821109063353637050",
+  "\u{1F501}": "5836718907242584157",
+  "\u{1F4AC}": "5820975760453671604",
+  "\u{1F9EA}": "5823511212792485610",
+  "\u27A1\uFE0F": "5821250616885778476",
+  "\u26A0\uFE0F": "5837189841816656129"
 };
 var EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
 function premiumize(html) {
@@ -567,7 +570,7 @@ var Bot = class {
       if (u.callback_query) return await this.onCallback(u.callback_query);
       if (u.message) return await this.onMessage(u.message);
     } catch (e) {
-      const userMsg = e instanceof UserError ? e.message : "\u26A0\uFE0F \u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C, \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \u043C\u0438\u043D\u0443\u0442\u0443.";
+      const userMsg = e instanceof UserError ? e.message : "\u26A0\uFE0F \u041D\u0435 \u043F\u043E\u043B\u0443\u0447\u0438\u043B\u043E\u0441\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \u043C\u0438\u043D\u0443\u0442\u0443.";
       if (!(e instanceof UserError)) console.error("update failed", e);
       if (u.callback_query) await this.answer(u.callback_query.id, userMsg, true);
       else if (chatId) await this.sendTemp(chatId, null, userMsg, u.message ? { reply_to_message_id: u.message.message_id } : {}).catch(() => null);
@@ -589,19 +592,23 @@ var Bot = class {
     if (chat.type === "private") {
       return this.send(
         chat.id,
-        `\u041F\u0440\u0438\u0432\u0435\u0442! \u042F <b>\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C</b> \u2014 \u043F\u043E\u043C\u043E\u0433\u0430\u044E \u0433\u0440\u0443\u043F\u043F\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0438 \u043D\u0435 \u0437\u0430\u0441\u043E\u0440\u044F\u044E \u0447\u0430\u0442.
+        `<b>\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C</b> \xB7 \u0441\u0435\u0440\u0432\u0438\u0441 \u0434\u043B\u044F \u0433\u0440\u0443\u043F\u043F\u043E\u0432\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447
+<i>\u0412\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u2014 \u0431\u0435\u0437 \u0434\u043B\u0438\u043D\u043D\u043E\u0439 \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0438.</i>
 
-1. \u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u043C\u0435\u043D\u044F \u0432 \u0433\u0440\u0443\u043F\u043F\u043E\u0432\u043E\u0439 \u0447\u0430\u0442 \u0438 \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0442\u0430\u043C <b>/plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435</b> \u2014 \u044F \u043F\u0440\u0438\u0448\u043B\u044E \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB.
-2. \u041E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E \u2014 \u044F \u043C\u043E\u043B\u0447\u0430 \u0447\u0438\u0442\u0430\u044E, \u043A\u0442\u043E \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442 \u0438 \u043A\u0430\u043A\u0438\u0435 \u043C\u0435\u0441\u0442\u0430 \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u044E\u0442.
-3. \u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 <b>/collect</b> \u0438\u043B\u0438 \xAB@${(await this.getMe()).username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB. \u041F\u0440\u0438\u0448\u043B\u044E \u043E\u0434\u043D\u0443 \u0441\u0432\u043E\u0434\u043A\u0443: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u043B\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u0430.
-4. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u2014 \u044F \u0437\u0430\u043A\u0440\u0435\u043F\u043B\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u0438 \u043D\u0430\u043F\u043E\u043C\u043D\u044E \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438.`
+\u27A1\uFE0F <b>/plan</b> \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u2014 \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB
+\u{1F4AC} \u041E\u0431\u0441\u0443\u0436\u0434\u0430\u0435\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E \u2014 \u044F \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u044E, \u043A\u0442\u043E \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442
+\u{1F4CB} <b>/collect</b> \u2014 \u043E\u0434\u043D\u0430 \u0441\u0432\u043E\u0434\u043A\u0430: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u0432\u0440\u0435\u043C\u044F, \u043C\u0435\u0441\u0442\u043E
+\u2705 \u0412\u044B\u0431\u043E\u0440 \u0444\u0438\u043A\u0441\u0438\u0440\u0443\u044E, \u0437\u0430\u043A\u0440\u0435\u043F\u043B\u044F\u044E \u0438 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E
+
+<i>\u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u043C\u0435\u043D\u044F \u0432 \u0440\u0430\u0431\u043E\u0447\u0438\u0439 \u0447\u0430\u0442, \u0447\u0442\u043E\u0431\u044B \u043D\u0430\u0447\u0430\u0442\u044C.</i>`
       );
     }
     await this.sql`insert into chats (id, title) values (${chat.id}, ${chat.title ?? null})
       on conflict (id) do update set title = excluded.title`;
     const me = await this.getMe();
     if (msg.new_chat_members?.some((m) => m.id === me.id)) {
-      return this.sendTemp(chat.id, null, `\u0412\u0441\u0435\u043C \u043F\u0440\u0438\u0432\u0435\u0442! \u042F \u043F\u043E\u043C\u043E\u0433\u0443 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0438 \u043D\u0435 \u0431\u0443\u0434\u0443 \u0441\u043F\u0430\u043C\u0438\u0442\u044C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435`);
+      return this.sendTemp(chat.id, null, `\u0417\u0434\u0440\u0430\u0432\u0441\u0442\u0432\u0443\u0439\u0442\u0435. \u042F <b>\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C</b> \u2014 \u043F\u043E\u043C\u043E\u0433\u0443 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0431\u0435\u0437 \u043B\u0438\u0448\u043D\u0438\u0445 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439.
+<i>\u041D\u0430\u0447\u0430\u0442\u044C:</i> <b>/plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435</b>`);
     }
     const cmd = text.match(/^\/([a-z_]+)(?:@(\w+))?\s*([\s\S]*)$/i);
     if (cmd) {
@@ -626,23 +633,27 @@ var Bot = class {
         return this.sendTemp(
           chatId,
           null,
-          `<b>\u041A\u0430\u043A \u044F \u0440\u0430\u0431\u043E\u0442\u0430\u044E</b>
-/plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u2014 \u043D\u0430\u0447\u0430\u0442\u044C \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435: \u043F\u0440\u0438\u0448\u043B\u044E \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB
-\u0414\u0430\u043B\u044C\u0448\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E \u2014 \u044F \u043C\u043E\u043B\u0447\u0430 \u0447\u0438\u0442\u0430\u044E \u0438 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u0438\u0448\u0443.
-/collect \u2014 \u0441\u043E\u0431\u0440\u0430\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u043B\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u0430 (\u0438\u043B\u0438 \xAB@${(await this.getMe()).username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB)
+          `<b>\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C</b> \xB7 \u043A\u0430\u043A \u044D\u0442\u043E \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442
+
+\u27A1\uFE0F <b>/plan</b> \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u2014 \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB
+<i>\u0414\u0430\u043B\u044C\u0448\u0435 \u2014 \u043E\u0431\u044B\u0447\u043D\u0430\u044F \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0430, \u044F \u043D\u0435 \u0432\u043C\u0435\u0448\u0438\u0432\u0430\u044E\u0441\u044C.</i>
+\u{1F4CB} <b>/collect</b> \u2014 \u0441\u0432\u043E\u0434\u043A\u0430: \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438, \u0432\u0440\u0435\u043C\u044F, \u043C\u0435\u0441\u0442\u043E
+<i>\u0438\u043B\u0438 \xAB@${(await this.getMe()).username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB</i>
+
+<blockquote expandable><b>\u0415\u0449\u0451</b>
 /places \u2014 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442
-/remind \u2014 \u043D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F
-/status \u2014 \u0447\u0442\u043E \u0441\u0435\u0439\u0447\u0430\u0441 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C
+/remind \u2014 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F
+/status \u2014 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0441\u0442\u0430\u0442\u0443\u0441
 /stop \u2014 \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435
-/testmode \u2014 \u0443\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C (\u0437\u0430\u043F\u0438\u0441\u0438 \u043D\u0435 \u043F\u043E\u043F\u0430\u0434\u0443\u0442 \u0432 \u0440\u0435\u0430\u043B\u044C\u043D\u044B\u0435 \u043C\u0435\u0442\u0440\u0438\u043A\u0438)` + (this.env.dashboardUrl ? `
-/metrics \u2014 \u043F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A` : "")
+/testmode \u2014 \u0443\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C, \u0431\u0435\u0437 \u0437\u0430\u043F\u0438\u0441\u0438 \u0432 \u043C\u0435\u0442\u0440\u0438\u043A\u0438` + (this.env.dashboardUrl ? `
+/metrics \u2014 \u043F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A` : "") + `</blockquote>`
         );
       case "plan":
       case "new": {
         const exists = await this.activeRound(chatId);
         if (exists) {
           const [m] = await this.sql`select title from meetings where id = ${exists.meeting_id}`;
-          throw new UserError(`\u0423\u0436\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C \xAB${m.title}\xBB. /collect \u2014 \u0441\u0432\u043E\u0434\u043A\u0430, /stop \u2014 \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u044C.`);
+          throw new UserError(`\u0423\u0436\u0435 \u0438\u0434\u0451\u0442 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \xAB${m.title}\xBB. \u0421\u0432\u043E\u0434\u043A\u0430 \u2014 /collect, \u043E\u0442\u043C\u0435\u043D\u0430 \u2014 /stop.`);
         }
         return this.startPlan(chatId, from, arg);
       }
@@ -651,29 +662,30 @@ var Bot = class {
         return this.collect(chatId, from);
       case "places": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
         return this.showCarousel(r.id, 0, null);
       }
       case "remind": {
         const r = await this.activeRound(chatId) ?? (await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
           where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`)[0];
-        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0432\u0441\u0442\u0440\u0435\u0447. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
         return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
       }
       case "status": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
         const { m } = await this.roundCtx(r.id);
         const ps = await this.participants(r.id);
         const [{ n }] = await this.sql`select count(*)::int as n from chat_log where round_id = ${r.id}`;
-        return this.sendTemp(chatId, r.id, `\u{1F4CB} \u041F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C \xAB${esc(m.title)}\xBB
+        return this.sendTemp(chatId, r.id, `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB</b> \xB7 \u0432 \u0440\u0430\u0431\u043E\u0442\u0435
+
 ${this.peopleLine(ps)}
-\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 \u0432 \u043E\u0431\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u0438: ${n}
-\u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 /collect`);
+
+<i>\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 \u0432 \u043E\u0431\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u0438: ${n}. \u0421\u0432\u043E\u0434\u043A\u0430 \u2014 /collect</i>`);
       }
       case "stop": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C.");
+        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442.");
         const { m } = await this.roundCtx(r.id);
         await this.sql`update rounds set status = 'closed', next_round_at = null where id = ${r.id}`;
         await this.sql`update meetings set status = 'stopped' where id = ${m.id}`;
@@ -683,22 +695,23 @@ ${this.peopleLine(ps)}
         if (r.summary_message_id) await this.del(chatId, r.summary_message_id);
         await this.cleanup(chatId, r.id);
         await this.event("plan_stopped", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test });
-        return this.sendTemp(chatId, null, `\u23F9 \u041F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \xAB${esc(m.title)}\xBB \u043E\u0442\u043C\u0435\u043D\u0435\u043D\u043E, \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0443 \u044F \u0437\u0430\u0431\u044B\u043B\u0430.`);
+        return this.sendTemp(chatId, null, `\u041F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \xAB${esc(m.title)}\xBB \u043E\u0442\u043C\u0435\u043D\u0435\u043D\u043E. <i>\u041F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430 \u0438\u0437 \u043F\u0430\u043C\u044F\u0442\u0438.</i>`);
       }
       case "testmode": {
         const [c] = await this.sql`update chats set is_test = not is_test where id = ${chatId} returning is_test`;
-        return this.sendTemp(chatId, null, c.is_test ? "\u{1F9EA} \u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C: \u043D\u043E\u0432\u044B\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u044D\u0442\u043E\u0433\u043E \u0447\u0430\u0442\u0430 \u2014 \u0442\u0435\u0441\u0442\u043E\u0432\u044B\u0435 \u0438 \u043D\u0435 \u043F\u043E\u043F\u0430\u0434\u0443\u0442 \u0432 \u0440\u0435\u0430\u043B\u044C\u043D\u044B\u0435 \u043C\u0435\u0442\u0440\u0438\u043A\u0438. \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F \u043F\u0440\u0438\u0445\u043E\u0434\u044F\u0442 \u0447\u0430\u0449\u0435, /nextweek \u2014 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0440\u0430\u0437\u0443." : "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D.");
+        return this.sendTemp(chatId, null, c.is_test ? "\u{1F9EA} <b>\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u043A\u043B\u044E\u0447\u0451\u043D</b>\n<i>\u041D\u043E\u0432\u044B\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435 \u043F\u043E\u043F\u0430\u0434\u0443\u0442 \u0432 \u043C\u0435\u0442\u0440\u0438\u043A\u0438, \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F \u043F\u0440\u0438\u0445\u043E\u0434\u044F\u0442 \u0447\u0430\u0449\u0435. /nextweek \u2014 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E.</i>" : "\u0423\u0447\u0435\u0431\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D.");
       }
       case "nextweek": {
         const [c] = await this.sql`select is_test from chats where id = ${chatId}`;
-        if (!c?.is_test) throw new UserError("\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0432 \u0443\u0447\u0435\u0431\u043D\u043E\u043C \u0440\u0435\u0436\u0438\u043C\u0435 (/testmode).");
+        if (!c?.is_test) throw new UserError("\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 \u0432 \u0443\u0447\u0435\u0431\u043D\u043E\u043C \u0440\u0435\u0436\u0438\u043C\u0435 (/testmode).");
         await this.sql`update rounds set next_round_at = ${this.now()} where next_round_at is not null
           and meeting_id in (select id from meetings where chat_id = ${chatId})`;
         await this.tick();
         return;
       }
       case "metrics":
-        return this.sendTemp(chatId, null, this.env.dashboardUrl ? `\u{1F4CA} \u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A: ${this.env.dashboardUrl}` : "\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A \u043F\u043E\u043A\u0430 \u043D\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u0430.");
+        return this.sendTemp(chatId, null, this.env.dashboardUrl ? `<b>\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A</b>
+${this.env.dashboardUrl}` : "\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u0442\u0440\u0438\u043A \u043F\u043E\u043A\u0430 \u043D\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u0430.");
     }
   }
   // ---------- планирование: опрос и плашка ----------
@@ -746,18 +759,18 @@ ${this.peopleLine(ps)}
   peopleLine(ps) {
     const by = (s) => ps.filter((p) => p.status === s).map((p) => esc(p.name));
     const go = by("going"), maybe = by("maybe"), no = by("no");
-    if (!ps.length) return "\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \u043F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F.";
-    return [go.length ? `\u2705 \u0418\u0434\u0443\u0442: ${go.join(", ")}` : "", maybe.length ? `\u{1F914} \u0414\u0443\u043C\u0430\u044E\u0442: ${maybe.join(", ")}` : "", no.length ? `\u{1F645} \u041D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${no.join(", ")}` : ""].filter(Boolean).join("\n");
+    if (!ps.length) return "<i>\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \u043F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F.</i>";
+    return [go.length ? `\u2705 <b>\u0418\u0434\u0443\u0442</b> \xB7 ${go.join(", ")}` : "", maybe.length ? `\u{1F914} <b>\u0414\u0443\u043C\u0430\u044E\u0442</b> \xB7 ${maybe.join(", ")}` : "", no.length ? `\u{1F645} <b>\u041D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442</b> \xB7 ${no.join(", ")}` : ""].filter(Boolean).join("\n");
   }
   async plashkaText(roundId) {
     const { r, m } = await this.roundCtx(roundId);
     const me = await this.getMe();
-    return (m.is_test ? "\u{1F9EA} <i>\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430</i>\n" : "") + `\u{1F5D3} <b>\u041F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C \xAB${esc(m.title)}\xBB</b>${r.number > 1 ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${r.number}` : ""}
-\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u0432\u044B\u0448\u0435 \u2014 \u0432\u0440\u0435\u043C\u044F \u0438 \u043F\u043E\u0436\u0435\u043B\u0430\u043D\u0438\u044F \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u044E \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0442\u0435\u0445, \u043A\u0442\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F. \u041F\u0435\u0440\u0435\u0434\u0443\u043C\u0430\u043B\u0438 \u2014 \u043F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435.
+    return (m.is_test ? "\u{1F9EA} <i>\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430</i>\n" : "") + `\u{1F5D3} <b>\xAB${esc(m.title)}\xBB</b> \xB7 \u0441\u043E\u0431\u0438\u0440\u0430\u0435\u043C \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432${r.number > 1 ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${r.number}` : ""}
+<i>\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u0432\u044B\u0448\u0435 \u2014 \u0432\u0440\u0435\u043C\u044F \u0438 \u043F\u043E\u0436\u0435\u043B\u0430\u043D\u0438\u044F \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u044E \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432.</i>
 
 ${this.peopleLine(await this.participants(r.id))}
 
-\u041E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E, \u044F \u043C\u043E\u043B\u0447\u0430 \u0447\u0438\u0442\u0430\u044E. \u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 /collect \u0438\u043B\u0438 \xAB@${me.username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB.`;
+<i>\u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 /collect \u0438\u043B\u0438 \xAB@${me.username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB.</i>`;
   }
   // deno-lint-ignore no-explicit-any
   async onPollAnswer(pa) {
@@ -780,10 +793,10 @@ ${this.peopleLine(await this.participants(r.id))}
   // deno-lint-ignore no-explicit-any
   async collect(chatId, from) {
     const r = await this.activeRound(chatId);
-    if (!r) throw new UserError("\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u043C. \u041D\u0430\u0447\u043D\u0438\u0442\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+    if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
     const { m } = await this.roundCtx(r.id);
     const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
-    if (!ps.length) throw new UserError("\u041F\u043E\u043A\u0430 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u2014 \u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C, \u0438 \u044F \u0441\u043E\u0431\u0435\u0440\u0443 \u0441\u0432\u043E\u0434\u043A\u0443.");
+    if (!ps.length) throw new UserError("\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0442\u043C\u0435\u0442\u043E\u043A \u2014 \u0441\u0432\u043E\u0434\u043A\u0443 \u0441\u043E\u0431\u0435\u0440\u0443 \u043F\u043E\u0441\u043B\u0435 \u043D\u0438\u0445.");
     const log = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
     await this.sql`update rounds set collects = collects + 1 where id = ${r.id}`;
     const an = await this.analyze(r, m, ps, log);
@@ -887,46 +900,50 @@ ${this.peopleLine(await this.participants(r.id))}
     const slots = r.proposed_slots ?? [];
     const place = r.place ?? {};
     const names = new Map(ps.map((p) => [p.user_id, p.name]));
-    let t = `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB \u2014 \u0441\u0432\u043E\u0434\u043A\u0430</b>
+    let t = `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB \xB7 \u0441\u0432\u043E\u0434\u043A\u0430</b>
 
-<b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b> (\u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0441\u043F\u0438\u0441\u043E\u043A \u2014 \u0435\u0441\u043B\u0438 \u043A\u0442\u043E-\u0442\u043E \u043F\u0435\u0440\u0435\u0434\u0443\u043C\u0430\u043B, \u043F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0432 \u043E\u043F\u0440\u043E\u0441\u0435):
+\u{1F465} <b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b>
 ${this.peopleLine(ps)}
 `;
-    if (an.noData?.length) t += `<i>\u041D\u0435 \u043D\u0430\u0448\u043B\u0430, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0433\u0443\u0442: ${an.noData.map(esc).join(", ")} \u2014 \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0438 \u0441\u043D\u043E\u0432\u0430 /collect.</i>
+    if (an.noData?.length) t += `<i>\u041D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445 \u043F\u043E \u0432\u0440\u0435\u043C\u0435\u043D\u0438: ${an.noData.map(esc).join(", ")}. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
 `;
     if (an.noneWeek?.length) t += `<i>\u041D\u0430 \u044D\u0442\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435 \u043D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${an.noneWeek.map(esc).join(", ")}.</i>
 `;
     t += `
-<b>\u{1F5D3} \u0412\u0440\u0435\u043C\u044F</b>${r.picked_slot ? "" : ` (${fmtDur(m.duration_min)})`}
+\u{1F5D3} <b>\u0412\u0440\u0435\u043C\u044F</b>${r.picked_slot ? "" : ` \xB7 ${fmtDur(m.duration_min)}`}
 `;
-    if (r.picked_slot) t += `\u2705 ${slotText(r.created_at, r.picked_slot, true)}
+    if (r.picked_slot) t += `\u2705 <b>${slotText(r.created_at, r.picked_slot, true)}</b>
 `;
-    else if (!slots.length) t += `\u041F\u043E\u043A\u0430 \u043D\u0435 \u0438\u0437 \u0447\u0435\u0433\u043E \u0432\u044B\u0431\u0440\u0430\u0442\u044C: \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442\u0435, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \u0438 \u0441\u043D\u043E\u0432\u0430 /collect.
+    else if (!slots.length) t += `<i>\u041F\u043E\u043A\u0430 \u043C\u0430\u043B\u043E \u0434\u0430\u043D\u043D\u044B\u0445. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440, \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \u2014 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
 `;
     else t += slots.map((s, i) => {
-      const who = s.who.length === s.total ? "\u043F\u043E\u0434\u0445\u043E\u0434\u0438\u0442 \u0432\u0441\u0435\u043C" : `\u043F\u043E\u0434\u0445\u043E\u0434\u0438\u0442 ${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}`;
-      return `${i === 0 ? "\u2B50" : `${i + 1}.`} ${slotText(r.created_at, s)} \u2014 ${who}`;
+      const who = s.who.length === s.total ? "<i>\u0432\u0441\u0435\u043C \u0443\u0434\u043E\u0431\u043D\u043E</i>" : `<i>${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
+      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(r.created_at, s)}</b>` : slotText(r.created_at, s)} \u2014 ${who}`;
     }).join("\n") + "\n";
     t += `
-<b>\u{1F4CD} \u041C\u0435\u0441\u0442\u043E</b>
+\u{1F4CD} <b>\u041C\u0435\u0441\u0442\u043E</b>
 `;
     const st = Object.values(place.stations ?? {});
-    if (place.chosen && place.chosen !== "none") t += `\u2705 ${esc(place.chosen_name ?? "")}
+    if (place.chosen && place.chosen !== "none") t += `\u2705 <b>${esc(place.chosen_name ?? "")}</b>
 `;
-    else if (place.chosen === "none") t += `\u0420\u0435\u0448\u0438\u0442\u0435 \u0441\u0430\u043C\u0438 \u{1F642}
+    else if (place.chosen === "none") t += `<i>\u0412\u044B\u0431\u0438\u0440\u0430\u0435\u0442\u0435 \u0441\u0430\u043C\u0438.</i>
 `;
     else {
-      if (st.length) t += `\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442: ${st.map((x) => `${esc(x.name)} \u2014 ${esc(x.station)}`).join(", ")}${place.center ? ` \u2192 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u043E\u043A\u043E\u043B\u043E \u043C. ${esc(place.center)}` : ""}
+      if (place.center) t += `\u0423\u0434\u043E\u0431\u043D\u0435\u0435 \u0432\u0441\u0435\u0433\u043E \u2014 \u043E\u043A\u043E\u043B\u043E <b>\u043C. ${esc(place.center)}</b>
 `;
-      if (place.mentioned?.length) t += `\u0412 \u0447\u0430\u0442\u0435 \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438: ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` (${esc(x.by)})` : ""}`).join(", ")}
+      const det = [];
+      if (st.length) det.push(`<b>\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442</b>
+${st.map((x) => `${esc(x.name)} \u2014 ${esc(x.station)}`).join("\n")}`);
+      if (place.mentioned?.length) det.push(`<b>\u041F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438</b>
+${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`).join("\n")}`);
+      if (place.format || place.vibe) det.push(`<b>\u0424\u043E\u0440\u043C\u0430\u0442</b> \xB7 ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" \xB7 ")}`);
+      if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>
 `;
-      if (place.format || place.vibe) t += `\u0424\u043E\u0440\u043C\u0430\u0442: ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" \xB7 ")}
-`;
-      if (!st.length && !place.mentioned?.length) t += `\u041E \u043C\u0435\u0441\u0442\u0435 \u0435\u0449\u0451 \u043D\u0435 \u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB \u0438\u043B\u0438 \u0441\u0440\u0430\u0437\u0443 \u043F\u043E\u0441\u043C\u043E\u0442\u0440\u0438\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443.
+      if (!st.length && !place.mentioned?.length) t += `<i>\u041C\u0435\u0441\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443 \u0438\u043B\u0438 \xAB\u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB.</i>
 `;
     }
     if (an.via === "llm") t += `
-<i>\u0421\u0432\u043E\u0434\u043A\u0443 \u043F\u043E\u043C\u043E\u0433\u043B\u0430 \u0441\u043E\u0431\u0440\u0430\u0442\u044C \u043D\u0435\u0439\u0440\u043E\u0441\u0435\u0442\u044C \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435, \u0432\u0441\u0451 \u043B\u0438 \u0432\u0435\u0440\u043D\u043E.</i>`;
+<i>\u0421\u043E\u0431\u0440\u0430\u043D\u043E \u0441 \u043F\u043E\u043C\u043E\u0449\u044C\u044E \u0418\u0418 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0434\u0435\u0442\u0430\u043B\u0438.</i>`;
     return t;
   }
   async summaryKb(roundId) {
@@ -939,7 +956,7 @@ ${this.peopleLine(ps)}
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
       rows.push([[`\u{1F4CD} \u041C\u0435\u0441\u0442\u0430${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], has ? ["\u{1F91D} \u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438", `pn:${r.id}`] : ["\u{1F4AC} \u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E", `pd:${r.id}`]]);
     }
-    rows.push([["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F", `rs:${r.id}`]]);
+    rows.push([["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F", `rs:${r.id}`]]);
     return this.kb(rows);
   }
   async renderSummary(roundId) {
@@ -968,21 +985,22 @@ ${this.peopleLine(ps)}
       place.ranked = ids;
       await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     }
-    if (!ids.length) throw new UserError("\u0412 \u043C\u043E\u0435\u0439 \u0431\u0430\u0437\u0435 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043C\u0435\u0441\u0442 \u{1F615}");
+    if (!ids.length) throw new UserError("\u041F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442 \u043F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u0430.");
     const i = (index % ids.length + ids.length) % ids.length;
     const [v] = await this.sql`select * from venues where id = ${ids[i]}`;
     const by = (place.mentioned ?? []).find((x) => x.id === v.id)?.by;
     const km = place.km?.[v.id];
-    const text = `\u{1F4CD} <b>${i + 1}/${ids.length} \xB7 ${esc(v.name)}</b>
-\u043C. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` + (km != null && place.center ? ` \xB7 ~${String(km).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u044B` : "") + `
-` + (by ? `\u{1F4AC} \u043F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B(\u0430) \u0432 \u0447\u0430\u0442\u0435: ${esc(by)}
-` : "") + `<i>${esc(v.description)}</i>
+    const text = `\u{1F4CD} <b>${esc(v.name)}</b>
+\u043C. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` + (km != null && place.center ? ` \xB7 <i>~${String(km).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0446\u0435\u043D\u0442\u0440\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0438</i>` : "") + `
+` + (by ? `\u{1F4AC} <i>\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u043B(\u0430) \u0432 \u0447\u0430\u0442\u0435: ${esc(by)}</i>
+` : "") + `<blockquote>${esc(v.description)}</blockquote>
 ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")}
-<a href="${yandexMapsUrl(v)}">\u042F\u043D\u0434\u0435\u043A\u0441.\u041A\u0430\u0440\u0442\u044B</a> \xB7 <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a>`;
+
+<a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a> \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "\u25C0\uFE0F", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "\u25B6\uFE0F", callback_data: `vc:${r.id}:${i + 1}` }],
-      [{ text: "\u2705 \u0412\u044B\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E", callback_data: `vp:${r.id}:${v.id}` }],
-      ...this.env.placesUrl ? [[{ text: "\u{1F310} \u0412\u0441\u0435 \u043D\u0430\u0448\u0438 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0438", url: this.env.placesUrl }]] : []
+      [{ text: "\u2705 \u0412\u044B\u0431\u0440\u0430\u0442\u044C", callback_data: `vp:${r.id}:${v.id}` }],
+      ...this.env.placesUrl ? [[{ text: "\u0412\u0441\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0438", url: this.env.placesUrl }]] : []
     ] } };
     if (messageId) return this.edit(m.chat_id, messageId, text, kb);
     const prev = await this.session(`car:${r.id}`);
@@ -1019,7 +1037,7 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
           chatId,
           r.id,
           `\u{1F4CD} <b>\u0413\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F?</b>
-\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043E\u0442 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C, \u0438\u043B\u0438 \u043A\u0438\u043D\u044C\u0442\u0435 \u043C\u0435\u0441\u0442\u043E, \u043A\u043E\u0442\u043E\u0440\u043E\u0435 \u043D\u0440\u0430\u0432\u0438\u0442\u0441\u044F. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443 \u2014 \u043A\u043E\u0433\u0434\u0430 \u043E\u0431\u0441\u0443\u0434\u0438\u0442\u0435, /collect, \u0438 \u044F \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B.`,
+<i>\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043E\u0442 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C, \u0438\u043B\u0438 \u043F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u0442\u0435 \u043C\u0435\u0441\u0442\u043E. \u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443 \u2014 \u0437\u0430\u0442\u0435\u043C /collect, \u0438 \u044F \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B.</i>`,
           this.formatKb(r.id, place)
         );
       }
@@ -1034,18 +1052,18 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
         return this.answer(cb.id);
       }
       case "ts": {
-        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0442\u0435, \u043A\u0442\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
+        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u043E\u043F\u0440\u043E\u0441\u0430 \u2014 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
         const slot = r.proposed_slots?.[Number(b)];
-        if (!slot) return this.answer(cb.id, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442\u0430 \u0443\u0436\u0435 \u043D\u0435\u0442 \u2014 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0432\u043E\u0434\u043A\u0443", true);
+        if (!slot) return this.answer(cb.id, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442 \u0443\u0441\u0442\u0430\u0440\u0435\u043B \u2014 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0432\u043E\u0434\u043A\u0443", true);
         await this.sql`update rounds set picked_slot = ${this.sql.json(slot)} where id = ${r.id}`;
         await this.event("slot_picked", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { slot } });
         if ((r.place ?? {}).chosen) return this.finalize(r.id, from);
         await this.renderSummary(r.id);
-        return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0432\u044B\u0431\u0440\u0430\u043D\u043E \u2705 \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u043C\u0435\u0441\u0442\u043E \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \xAB\u041C\u0435\u0441\u0442\u0430\xBB \u0438\u043B\u0438 \xAB\u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438\xBB.", true);
+        return this.answer(cb.id, "\u0412\u0440\u0435\u043C\u044F \u0432\u044B\u0431\u0440\u0430\u043D\u043E. \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u043C\u0435\u0441\u0442\u043E \u2014 \xAB\u041C\u0435\u0441\u0442\u0430\xBB \u0438\u043B\u0438 \xAB\u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438\xBB.", true);
       }
       case "vp":
       case "pn": {
-        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0442\u0435, \u043A\u0442\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0441\u044F \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
+        if (!isMember) return this.answer(cb.id, "\u0412\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u043C\u043E\u0433\u0443\u0442 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u043E\u043F\u0440\u043E\u0441\u0430 \u2014 \xAB\u0418\u0434\u0443\xBB \u0438\u043B\u0438 \xAB\u041F\u043E\u043A\u0430 \u043D\u0435 \u0437\u043D\u0430\u044E\xBB", true);
         const place = r.place ?? {};
         if (kind === "pn") {
           place.chosen = "none";
@@ -1062,7 +1080,7 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
         if (msgId !== r.summary_message_id && kind === "vp") await this.del(chatId, msgId);
         if (r.picked_slot) return this.finalize(r.id, from);
         await this.renderSummary(r.id);
-        return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043E \u2705 \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0432\u0440\u0435\u043C\u044F \u0432 \u0441\u0432\u043E\u0434\u043A\u0435.", true);
+        return this.answer(cb.id, "\u041C\u0435\u0441\u0442\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043E. \u041E\u0441\u0442\u0430\u043B\u043E\u0441\u044C \u0432\u0440\u0435\u043C\u044F \u2014 \u0432 \u0441\u0432\u043E\u0434\u043A\u0435.", true);
       }
       case "rs":
         await this.answer(cb.id);
@@ -1089,7 +1107,7 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
         await this.sql`update rounds set next_round_at = ${weekly && r.event_at ? addDays(new Date(r.event_at), 1) : null} where id = ${r.id}`;
         const [nr] = await this.sql`select * from rounds where id = ${r.id}`;
         await this.edit(chatId, msgId, await this.cardText(nr.id), this.cardKb(nr));
-        return this.answer(cb.id, weekly ? "\u0427\u0435\u0440\u0435\u0437 \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0430\u043C\u0430 \u043D\u0430\u0447\u043D\u0443 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043D\u043E\u0432\u043E \u{1F501}" : "\u041F\u043E\u0432\u0442\u043E\u0440 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D");
+        return this.answer(cb.id, weekly ? "\u0427\u0435\u0440\u0435\u0437 \u043D\u0435\u0434\u0435\u043B\u044E \u0437\u0430\u043F\u0443\u0449\u0443 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438" : "\u041F\u043E\u0432\u0442\u043E\u0440 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D");
       }
     }
     return this.answer(cb.id);
@@ -1108,8 +1126,8 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
     const every = r.remind_every_days === 0 ? "\u043D\u0435 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E" : r.remind_every_days === 1 ? "\u0440\u0430\u0437 \u0432 \u0434\u0435\u043D\u044C" : `\u0440\u0430\u0437 \u0432 ${r.remind_every_days} \u0434\u043D\u044F`;
     const day = { morning: "\u0443\u0442\u0440\u043E\u043C \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", day_before: "\u0437\u0430 \u0434\u0435\u043D\u044C, \u0432\u0435\u0447\u0435\u0440\u043E\u043C", "2h": "\u0437\u0430 2 \u0447\u0430\u0441\u0430", off: "\u043D\u0435 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u044E" }[r.day_reminder];
     return `\u{1F514} <b>\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F</b>
-\u041F\u043E\u043A\u0430 \u043D\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438\u0441\u044C: <b>${every}</b> (\u0432 ${r.remind_hour ?? 12}:00)
-\u041E \u0441\u0430\u043C\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0435: <b>${day}</b>`;
+<i>\u0414\u043E \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0451\u043D\u043D\u043E\u0441\u0442\u0438:</i> <b>${every}</b>${r.remind_every_days === 0 ? "" : ` \xB7 \u0432 ${r.remind_hour ?? 12}:00`}
+<i>\u041E \u0432\u0441\u0442\u0440\u0435\u0447\u0435:</i> <b>${day}</b>`;
   }
   // deno-lint-ignore no-explicit-any
   remindKb(r) {
@@ -1154,13 +1172,15 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
     const ps = await this.participants(r.id);
     const place = r.place ?? {};
     const day = { morning: "\u0443\u0442\u0440\u043E\u043C \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", day_before: "\u043D\u0430\u043A\u0430\u043D\u0443\u043D\u0435 \u0432\u0435\u0447\u0435\u0440\u043E\u043C", "2h": "\u0437\u0430 2 \u0447\u0430\u0441\u0430", off: "\u043D\u0435 \u0431\u0443\u0434\u0443" }[r.day_reminder];
-    return `\u{1F389} <b>\xAB${esc(m.title)}\xBB \u2014 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043B\u0438\u0441\u044C!</b>
-\u{1F5D3} ${slotText(r.created_at, slot, true)}
-` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} ${esc(place.chosen_name)}${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043A\u0430\u0440\u0442\u0430</a>` : ""}
-` : "") + `\u{1F465} ${this.peopleLine(ps).replace(/\n/g, " \xB7 ")}
+    const going = ps.filter((p) => p.status === "going").map((p) => esc(p.name));
+    const maybe = ps.filter((p) => p.status === "maybe").map((p) => esc(p.name));
+    return `\u{1F389} <b>\xAB${esc(m.title)}\xBB \xB7 \u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430</b>
 
-\u{1F514} \u041D\u0430\u043F\u043E\u043C\u043D\u044E: ${day}.` + (m.recurrence === "weekly" ? `
-\u{1F501} \u0427\u0435\u0440\u0435\u0437 \u043D\u0435\u0434\u0435\u043B\u044E \u0441\u0430\u043C\u0430 \u043D\u0430\u0447\u043D\u0443 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043D\u043E\u0432\u043E.` : "");
+\u{1F5D3} <b>${slotText(r.created_at, slot, true)}</b>
+` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}
+` : "") + (going.length ? `\u{1F465} ${going.join(", ")}${maybe.length ? ` <i>+ \u043F\u043E\u0434 \u0432\u043E\u043F\u0440\u043E\u0441\u043E\u043C: ${maybe.join(", ")}</i>` : ""}
+` : "") + `
+<i>${r.day_reminder === "off" ? "\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435 \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u043E" : `\u041D\u0430\u043F\u043E\u043C\u043D\u044E ${day}`}.${m.recurrence === "weekly" ? " \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u0443\u044E \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438." : ""}</i>`;
   }
   // deno-lint-ignore no-explicit-any
   cardKb(r) {
@@ -1204,8 +1224,8 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
       const sent = await this.sendTemp(
         m.chat_id,
         r.id,
-        `\u23F0 \u0412\u0441\u0442\u0440\u0435\u0447\u0430 \xAB${esc(m.title)}\xBB \u0435\u0449\u0451 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430. \u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0438\u0441\u044C: ${ps.length}.
-\u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443, \u044F \u0441\u043E\u0431\u0435\u0440\u0443 \u0441\u0432\u043E\u0434\u043A\u0443.`,
+        `\u23F0 <b>\xAB${esc(m.title)}\xBB</b> \xB7 \u0432\u0440\u0435\u043C\u044F \u0435\u0449\u0451 \u043D\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043E
+<i>\u041E\u0442\u043C\u0435\u0442\u0438\u043B\u0438\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435: ${ps.length}. \u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 \u0441\u043E\u0431\u0435\u0440\u0443 \u0441\u0432\u043E\u0434\u043A\u0443.</i>`,
         this.kb([[["\u{1F4CB} \u0421\u043E\u0431\u0440\u0430\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C", `rs:${r.id}`]]])
       ).catch(() => null);
       if (sent) await this.setSession(`nudge:${r.id}`, { id: sent.message_id });
@@ -1226,7 +1246,9 @@ ${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map
       const ps = (await this.participants(r.id)).filter((p) => p.status === "going");
       const when = sameDay(now, ev) ? "\u0421\u0435\u0433\u043E\u0434\u043D\u044F" : "\u0417\u0430\u0432\u0442\u0440\u0430";
       const place = r.place ?? {};
-      await this.send(m.chat_id, `\u{1F514} ${when} \xAB${esc(m.title)}\xBB \u0432 ${fmtTime(r.confirmed_slot.start)}` + (place.chosen && place.chosen !== "none" ? `, ${esc(place.chosen_name)}${place.chosen_url ? ` (<a href="${place.chosen_url}">\u043A\u0430\u0440\u0442\u0430</a>)` : ""}` : "") + (ps.length ? `
+      await this.send(m.chat_id, `\u{1F514} <b>${when} \xB7 \xAB${esc(m.title)}\xBB</b>
+\u{1F5D3} <b>${fmtTime(r.confirmed_slot.start)}</b>` + (place.chosen && place.chosen !== "none" ? `
+\u{1F4CD} ${esc(place.chosen_name)}${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}` : "") + (ps.length ? `
 \u{1F465} ${ps.map((p) => mention(p.user_id, p.name)).join(", ")}` : ""));
       await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "day_of", mode: r.day_reminder } });
       done.dayReminders++;
@@ -1356,7 +1378,7 @@ async function handleRequest(req, bot2) {
       { command: "help", description: "\u041A\u0430\u043A \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u044C\u0441\u044F" }
     ];
     await bot2.tg("setMyCommands", { commands });
-    await bot2.tg("setMyDescription", { description: "\u041F\u043E\u043C\u043E\u0433\u0430\u044E \u0433\u0440\u0443\u043F\u043F\u0435 \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u0442\u044C\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \u0438 \u043D\u0435 \u0441\u043F\u0430\u043C\u043B\u044E: /plan \u2014 \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB, \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u0439\u0442\u0435 \u043A\u0430\u043A \u043E\u0431\u044B\u0447\u043D\u043E, /collect \u2014 \u043E\u0434\u043D\u0430 \u0441\u0432\u043E\u0434\u043A\u0430 \u0441 \u043B\u0443\u0447\u0448\u0438\u043C \u0432\u0440\u0435\u043C\u0435\u043D\u0435\u043C \u0438 \u043C\u0435\u0441\u0442\u0430\u043C\u0438. \u041D\u0430\u043F\u043E\u043C\u043D\u044E \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438." }).catch(() => null);
+    await bot2.tg("setMyDescription", { description: "\u0421\u0435\u0440\u0432\u0438\u0441 \u0434\u043B\u044F \u0433\u0440\u0443\u043F\u043F\u043E\u0432\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447. /plan \u2014 \u043E\u043F\u0440\u043E\u0441 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB, /collect \u2014 \u043E\u0434\u043D\u0430 \u0441\u0432\u043E\u0434\u043A\u0430 \u0441\u043E \u0432\u0440\u0435\u043C\u0435\u043D\u0435\u043C \u0438 \u043C\u0435\u0441\u0442\u043E\u043C. \u0411\u0435\u0437 \u043B\u0438\u0448\u043D\u0438\u0445 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439, \u0441 \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435\u043C \u0432 \u0434\u0435\u043D\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438." }).catch(() => null);
     return json({ ok: true, webhook: hook, me: await bot2.getMe() });
   }
   if (req.method === "POST") {
