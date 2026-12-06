@@ -167,7 +167,7 @@
             <div class="fact">${v._km != null ? "До центра встречи" : "Отзывов на Картах"}<b>${v._km != null ? num(v._km) + " км" : (v.ya_reviews ? v.ya_reviews.toLocaleString("ru") : "—")}</b></div>
           </div>
           ${v.rating_n ? `<div class="ours">Оценка участников «Собрались»: <span>${num(v.rating)} из 5</span> · ${v.rating_n} ${plural(v.rating_n, "оценка", "оценки", "оценок")}</div>` : ""}
-          ${rev ? `<div class="rev">«${esc(rev.text)}» <i>— ${esc(rev.name)}</i></div>` : ""}
+          ${rev ? `<div class="rev">«${esc(rev.text)}» <i>— участник встречи</i></div>` : ""}
           ${v.moderation === "watch" ? `<div class="watch">На проверке: были жалобы участников</div>` : ""}
           <div class="links"><a href="${maps}" target="_blank" rel="noopener">Маршрут и меню</a>${v.origin !== "yandex" ? `<a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}</a>` : ""}</div>
         </div></article>`;
