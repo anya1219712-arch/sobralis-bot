@@ -312,6 +312,15 @@ function mergeParsed(old, neu, additive) {
 
 // supabase/functions/sobralis/places.ts
 var KINDS = { coffee: "\u2615 \u041A\u043E\u0444\u0435\u0439\u043D\u0438 \u0438 \u043A\u0430\u0444\u0435", restaurant: "\u{1F37D} \u0420\u0435\u0441\u0442\u043E\u0440\u0430\u043D\u044B", bar: "\u{1F378} \u0411\u0430\u0440\u044B" };
+var PRICES = { "1": "\u{1F4B8} \u041D\u0435\u0434\u043E\u0440\u043E\u0433\u043E", "2": "\u{1F4B0} \u0421\u0440\u0435\u0434\u043D\u0435", "3": "\u{1F48E} \u0414\u043E\u0440\u043E\u0433\u043E" };
+var PRICE_HINT = { "1": "\u0434\u043E 1000 \u20BD", "2": "1000\u20132500 \u20BD", "3": "\u043E\u0442 2500 \u20BD" };
+function priceLevel(avg) {
+  if (!avg) return null;
+  const nums = (avg.replace(/[\s\u00a0\u202f]/g, "").match(/\d+/g) ?? []).map(Number).filter((n) => n >= 100);
+  if (!nums.length) return null;
+  const top = Math.max(...nums);
+  return top <= 1e3 ? 1 : top <= 2500 ? 2 : 3;
+}
 var FORMATS = { work: "\u{1F4BC} \u0420\u0430\u0431\u043E\u0447\u0430\u044F", friends: "\u{1F942} \u0414\u0440\u0443\u0436\u0435\u0441\u043A\u0430\u044F", party: "\u{1F389} \u0422\u0443\u0441\u043E\u0432\u043A\u0430" };
 var VIBES = { quiet: "\u{1F92B} \u0422\u0438\u0445\u043E", cozy: "\u{1F6CB} \u0423\u044E\u0442\u043D\u043E", trendy: "\u2728 \u041C\u043E\u0434\u043D\u043E, \u043D\u043E\u0432\u043E\u0435", loud: "\u{1F50A} \u0428\u0443\u043C\u043D\u043E, \u0432\u0435\u0441\u0435\u043B\u043E" };
 var norm2 = (s) => s.toLowerCase().replace(/ё/g, "\u0435").replace(/[«»"'.,!?()]/g, " ").replace(/-/g, " ").replace(/\s+/g, " ").trim();
@@ -364,7 +373,7 @@ function rankVenues(venues, stations, mid, format, vibe, exclude = []) {
   const out = [];
   for (const v of venues) {
     if (exclude.includes(v.id)) continue;
-    const st = byName.get(norm2(v.metro));
+    const st = v.lat && v.lng ? { lat: v.lat, lng: v.lng } : byName.get(norm2(v.metro));
     if (!st) continue;
     const km = distanceKm(mid, st);
     const fFit = !format || v.formats.includes(format);
@@ -797,6 +806,12 @@ ${this.env.dashboardUrl}` : "\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u
 
 ${this.peopleLine(await this.participants(r.id))}
 
+<blockquote expandable><b>\u041A\u0430\u043A \u0434\u043E\u0433\u043E\u0432\u043E\u0440\u0438\u043C\u0441\u044F</b>
+1 \xB7 \u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u0432\u044B\u0448\u0435
+2 \xB7 \u041E\u0431\u0441\u0443\u0434\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442\u0435 \u0438 \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E
+3 \xB7 /collect \u0438\u043B\u0438 \xAB@${me.username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB \u2014 \u043F\u0440\u0438\u0448\u043B\u044E \u0441\u0432\u043E\u0434\u043A\u0443 \u0441 \u0447\u0435\u043A-\u043B\u0438\u0441\u0442\u043E\u043C
+4 \xB7 \u0413\u043E\u043B\u043E\u0441\u0443\u0435\u043C \u0437\u0430 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438
+5 \xB7 \u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u2014 \u0437\u0430\u043A\u0440\u0435\u043F\u043B\u044E \u0438 \u043D\u0430\u043F\u043E\u043C\u043D\u044E</blockquote>
 <i>\u041A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442\u0435 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 /collect \u0438\u043B\u0438 \xAB@${me.username} \u0441\u043E\u0431\u0435\u0440\u0438\xBB.</i>`;
   }
   // deno-lint-ignore no-explicit-any
@@ -866,6 +881,7 @@ ${this.peopleLine(await this.participants(r.id))}
     place.km = Object.fromEntries(ranked.map((x) => [x.venue.id, Math.round(x.km * 10) / 10]));
     place.center = pts.length ? nearestStation(mid, stations).name : null;
     place.mid = pts.length ? mid : null;
+    place.limit = 12;
     await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)}, place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.event("collect_requested", {
       chat: chatId,
@@ -932,7 +948,9 @@ ${this.peopleLine(await this.participants(r.id))}
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
     let t = `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB \xB7 \u0441\u0432\u043E\u0434\u043A\u0430</b>
 
-\u{1F465} <b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b>
+`;
+    if (r.status === "collecting") t += this.checklist(ps, slots, place, vs) + "\n\n";
+    t += `\u{1F465} <b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b>
 ${this.peopleLine(ps)}
 `;
     if (an.noData?.length) t += `<i>\u041D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445 \u043F\u043E \u0432\u0440\u0435\u043C\u0435\u043D\u0438: ${an.noData.map(esc).join(", ")}. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
@@ -968,7 +986,7 @@ ${this.peopleLine(ps)}
 ${st.map((x) => `${esc(x.name)} \u2014 ${esc(x.station)}`).join("\n")}`);
       if (place.mentioned?.length) det.push(`<b>\u041F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438</b>
 ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`).join("\n")}`);
-      if (place.format || place.vibe) det.push(`<b>\u0424\u043E\u0440\u043C\u0430\u0442</b> \xB7 ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" \xB7 ")}`);
+      if (place.format || place.vibe || place.price) det.push(`<b>\u0424\u043E\u0440\u043C\u0430\u0442</b> \xB7 ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" \xB7 ")}`);
       if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>
 `;
       if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>\u041C\u0435\u0441\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443 \u0438\u043B\u0438 \xAB\u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E\xBB.</i>
@@ -989,6 +1007,28 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
 <i>\u0421\u043E\u0431\u0440\u0430\u043D\u043E \u0441 \u043F\u043E\u043C\u043E\u0449\u044C\u044E \u0418\u0418 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0434\u0435\u0442\u0430\u043B\u0438.</i>`;
     return t;
   }
+  /** Чек-лист договорённости и подсказка, что сделать дальше — чтобы не помнить команды. */
+  // deno-lint-ignore no-explicit-any
+  checklist(ps, slots, place, vs) {
+    const act = ps.filter((p) => p.status !== "no");
+    const st = Object.keys(place.stations ?? {}).length;
+    const votedT = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
+    const votedP = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
+    const both = act.filter((p) => votedT.has(p.user_id) && votedP.has(p.user_id)).length;
+    const items = [
+      [act.length > 0, "\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438", act.length ? `${act.length} \u0432 \u043E\u043F\u0440\u043E\u0441\u0435` : "\u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u0432\u044B\u0448\u0435"],
+      [slots.length > 0, "\u0414\u0430\u0442\u0430 \u0438 \u0432\u0440\u0435\u043C\u044F", slots.length ? `${slots.length} ${plural(slots.length, "\u0432\u0430\u0440\u0438\u0430\u043D\u0442", "\u0432\u0430\u0440\u0438\u0430\u043D\u0442\u0430", "\u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432")}` : "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E, \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB"],
+      [st > 0, "\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442", st ? `${st} \u0438\u0437 ${act.length}` : "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C"],
+      [!!(place.format || place.vibe), "\u0424\u043E\u0440\u043C\u0430\u0442", place.format || place.vibe ? [place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" \xB7 ") : "\u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB"],
+      [!!place.price, "\u0411\u044E\u0434\u0436\u0435\u0442", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "\u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB"],
+      [act.length > 0 && both === act.length, "\u0413\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0435", `${both} \u0438\u0437 ${act.length} \u0437\u0430 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E`]
+    ];
+    const next = !act.length ? "\u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB" : !slots.length ? "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442\u0435, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB" : !st && !(place.mentioned ?? []).length ? "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u2014 \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430 \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435" : !place.format && !place.price ? "\u0443\u0442\u043E\u0447\u043D\u0438\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442 \u2014 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB, \u0438\u043B\u0438 \u0441\u0440\u0430\u0437\u0443 \u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435" : both < act.length ? "\u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0437\u0430 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u043D\u0438\u0436\u0435" : "\u0432\u0441\u0451 \u0433\u043E\u0442\u043E\u0432\u043E \u2014 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443";
+    return `<b>\u0427\u0435\u043A-\u043B\u0438\u0441\u0442</b>
+` + items.map(([ok, name, hint]) => `${ok ? "\u2705" : "\u25AB\uFE0F"} <b>${name}</b> \u2014 ${ok ? hint : `<i>${hint}</i>`}`).join("\n") + `
+
+\u27A1\uFE0F <b>\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0448\u0430\u0433:</b> ${next}`;
+  }
   async summaryKb(roundId) {
     const { r } = await this.roundCtx(roundId);
     const place = r.place ?? {};
@@ -1000,8 +1040,9 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
     if (!r.picked_slot && slots.length) rows.push(slots.map((s, i) => [`${i === 0 ? "\u2B50 " : ""}${DAY_SHORT[s.dow]} ${fmtTime(s.start)}${n(vt.get(slotKey(s)))}`, `ts:${r.id}:${i}`]));
     if (!place.chosen) {
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
-      rows.push([[`\u{1F4CD} \u041C\u0435\u0441\u0442\u0430${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], [`\u{1F91D} \u0420\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438${n(vpl.get("none"))}`, `pn:${r.id}`]]);
-      if (!has) rows.push([["\u{1F4AC} \u041E\u0431\u0441\u0443\u0434\u0438\u0442\u044C \u043C\u0435\u0441\u0442\u043E", `pd:${r.id}`]]);
+      void has;
+      rows.push([[`\u{1F4CD} \u041C\u0435\u0441\u0442\u0430`, `vc:${r.id}:0`], ["\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442", `pd:${r.id}`]]);
+      rows.push([[`\u{1F91D} \u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438${n(vpl.get("none"))}`, `pn:${r.id}`]]);
     }
     if (r.status === "collecting" && (await this.voteState(r.id)).canFix) rows.push([["\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C", `fx:${r.id}`]]);
     rows.push([["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F", `rs:${r.id}`]]);
@@ -1026,27 +1067,15 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
   async showCarousel(roundId, index, messageId) {
     const { r, m } = await this.roundCtx(roundId);
     const place = r.place ?? {};
-    let ids = place.ranked ?? [];
-    if (place.kind === "top") {
-      ids = (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
-        where v.is_active and v.city = 'Москва' and vr.n > 0 order by vr.place desc, vr.n desc limit 12`).map((x) => x.id);
-      if (!ids.length) throw new UserError("\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0446\u0435\u043D\u043E\u043A \u043E\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439 \u2014 \u0440\u0435\u0439\u0442\u0438\u043D\u0433 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0432\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447.");
-    } else if (place.kind) {
-      const all = await this.sql`select * from venues where is_active and city = 'Москва' and kind = ${place.kind}`;
-      const ranked = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? void 0, place.vibe ?? void 0))).map((x) => x.venue.id);
-      const first = ids.filter((id) => ranked.includes(id));
-      ids = [...first, ...ranked.filter((id) => !first.includes(id))].slice(0, 12);
-    } else if (!ids.length) {
-      const venues = await this.sql`select * from venues where is_active and city = 'Москва'`;
-      ids = (await this.withRatings(rankVenues(venues, await this.stations(), midpoint([]), place.format ?? void 0, place.vibe ?? void 0))).map((x) => x.venue.id).slice(0, 12);
-      place.ranked = ids;
-      await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-    }
+    const all = await this.candidates(r.id, place);
+    if (!all.length) throw new UserError(place.kind === "top" ? "\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0446\u0435\u043D\u043E\u043A \u043E\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439 \u2014 \u0440\u0435\u0439\u0442\u0438\u043D\u0433 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0432\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447." : place.price ? "\u0412 \u044D\u0442\u043E\u043C \u0446\u0435\u043D\u043E\u0432\u043E\u043C \u0441\u0435\u0433\u043C\u0435\u043D\u0442\u0435 \u0440\u044F\u0434\u043E\u043C \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C \u2014 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442." : "\u041F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442 \u043F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u0430.");
+    const limit = Math.max(12, place.limit ?? 12);
+    const ids = all.slice(0, limit);
     if (!ids.length) throw new UserError("\u041F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442 \u043F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u0430.");
     const i = (index % ids.length + ids.length) % ids.length;
     const [v] = await this.sql`select * from venues where id = ${ids[i]}`;
     const by = (place.mentioned ?? []).find((x) => x.id === v.id)?.by;
-    const km = place.km?.[v.id];
+    const km = place.km?.[v.id] ?? (place.mid && v.lat ? Math.round(distanceKm(place.mid, { lat: v.lat, lng: v.lng }) * 10) / 10 : null);
     const voters = tally(await this.votes(r.id), "place").get(String(v.id)) ?? [];
     const [rt] = await this.sql`select * from venue_ratings where venue_id = ${v.id}`;
     const fresh = await this.sql`select name, comment, summary, created_at from reviews where venue_id = ${v.id} and comment is not null and not is_test order by created_at desc limit 3`;
@@ -1054,22 +1083,27 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
 \u043C. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` + (km != null && place.center ? ` \xB7 <i>~${String(km).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0446\u0435\u043D\u0442\u0440\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0438</i>` : "") + `
 ` + (by ? `\u{1F4AC} <i>\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u043B(\u0430) \u0432 \u0447\u0430\u0442\u0435: ${esc(by)}</i>
 ` : "") + (voters.length ? `\u2705 <b>\u0417\u0430 \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E \xB7 ${voters.length}</b> \u2014 ${voters.map(esc).join(", ")}
+` : "") + (v.avg_check || v.ya_rating ? `${v.avg_check ? `\u{1F4B0} ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " \xB7 " : ""}${v.ya_rating ? `\u042F\u043D\u0434\u0435\u043A\u0441 ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}
 ` : "") + (rt?.n ? `\u2B50 <b>${String(rt.place).replace(".", ",")}</b> \u0438\u0437 5 \xB7 ${rt.n} ${plural(rt.n, "\u043E\u0446\u0435\u043D\u043A\u0430", "\u043E\u0446\u0435\u043D\u043A\u0438", "\u043E\u0446\u0435\u043D\u043E\u043A")} \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439${rt.vibe ? ` \xB7 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0430 ${String(rt.vibe).replace(".", ",")}` : ""}
 ` : "") + (v.moderation === "watch" ? `\u26A0\uFE0F <i>\u041D\u0430 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0435: \u0431\u044B\u043B\u0438 \u0436\u0430\u043B\u043E\u0431\u044B \u043E\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439</i>
 ` : "") + `<blockquote>${esc(v.description)}</blockquote>
 ` + (fresh.length ? `<blockquote expandable><b>\u041E\u0442\u0437\u044B\u0432\u044B</b>
 ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u2014 ${esc(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>
-` : "") + `${v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" ")} \xB7 ${v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")}
+` : "") + `${[v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" \xB7 ")}
 
-<a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a> \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`;
+<a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a>` + (v.origin === "yandex" ? "" : ` \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
+    const more = all.length > ids.length;
+    const fullUrl = this.env.placesUrl ? this.placesLink(place) : null;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "\u25C0\uFE0F", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "\u25B6\uFE0F", callback_data: `vc:${r.id}:${i + 1}` }],
       [{ text: `\u{1F44D} \u0413\u043E\u043B\u043E\u0441\u0443\u044E \u0437\u0430 \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E${voters.length ? ` \xB7 ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
       Object.entries({ "": "\u0412\u0441\u0435", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `\u2713 ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
+      Object.entries({ "": "\u041B\u044E\u0431\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `\u2713 ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [
         { text: place.kind === "top" ? "\u2713 \u2B50 \u0422\u043E\u043F \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439" : "\u2B50 \u0422\u043E\u043F \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439", callback_data: `vk:${r.id}:top` },
-        ...this.env.placesUrl ? [{ text: "\u0412\u0441\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0438", url: this.env.placesUrl }] : []
-      ]
+        ...more ? [{ text: `\u2795 \u0415\u0449\u0451 ${Math.min(12, all.length - ids.length)}`, callback_data: `vm:${r.id}` }] : []
+      ],
+      ...fullUrl ? [[{ text: `\u{1F50E} \u0418\u0437\u0443\u0447\u0438\u0442\u044C \u043F\u043E\u0434\u0440\u043E\u0431\u043D\u0435\u0435 \xB7 ${all.length} ${plural(all.length, "\u043C\u0435\u0441\u0442\u043E", "\u043C\u0435\u0441\u0442\u0430", "\u043C\u0435\u0441\u0442")}`, url: fullUrl }]] : []
     ] }, ...v.photo_url ? { link_preview_options: { url: v.photo_url, prefer_large_media: true, show_above_text: true } } : {} };
     if (messageId) return this.edit(m.chat_id, messageId, text, kb);
     const prev = await this.session(`car:${r.id}`);
@@ -1077,6 +1111,61 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const sent = await this.sendTemp(m.chat_id, r.id, text, kb);
     await this.setSession(`car:${r.id}`, { id: sent.message_id });
     return sent;
+  }
+  // deno-lint-ignore no-explicit-any
+  async importVenues(items) {
+    const FORM = { coffee: ["work", "friends"], restaurant: ["friends"], bar: ["friends", "party"] };
+    let added = 0, updated = 0;
+    const today = this.now().toISOString().slice(0, 10);
+    for (const x of items) {
+      if (!x?.ya_id || !x.name || !["coffee", "restaurant", "bar"].includes(x.kind)) continue;
+      const pl = priceLevel(x.avg_check);
+      const [ex] = await this.sql`select id from venues where ya_id = ${String(x.ya_id)}`;
+      if (ex) {
+        await this.sql`update venues set avg_check = coalesce(${x.avg_check ?? null}, avg_check), price_level = coalesce(${pl}, price_level),
+          ya_rating = ${x.rating ?? null}, ya_reviews = ${x.reviews ?? null}, lat = coalesce(lat, ${x.lat ?? null}), lng = coalesce(lng, ${x.lng ?? null}),
+          photo_url = coalesce(photo_url, ${x.photo_url ?? null}), category = coalesce(category, ${x.category ?? null}) where id = ${ex.id}`;
+        updated++;
+        continue;
+      }
+      await this.sql`insert into venues (city, name, address, metro, formats, vibes, description, source_title, source_url, source_date,
+          kind, category, photo_url, maps_url, lat, lng, avg_check, price_level, ya_id, ya_rating, ya_reviews, origin)
+        values ('Москва', ${String(x.name).slice(0, 120)}, ${x.address ?? null}, ${x.metro ?? "\u2014"}, ${FORM[x.kind]}, '{}'::text[],
+          ${String(x.snippet || `${x.category ?? ""} \u0443 \u043C. ${x.metro ?? ""}`).slice(0, 300)}, 'Яндекс Карты', ${x.maps_url ?? `https://yandex.ru/maps/org/${x.ya_id}/`}, ${today},
+          ${x.kind}, ${x.category ?? null}, ${x.photo_url ?? null}, ${x.maps_url ?? null}, ${x.lat ?? null}, ${x.lng ?? null}, ${x.avg_check ?? null}, ${pl},
+          ${String(x.ya_id)}, ${x.rating ?? null}, ${x.reviews ?? null}, 'yandex')`;
+      added++;
+    }
+    await this.event("venues_imported", { props: { added, updated } });
+    return { added, updated };
+  }
+  /** Все подходящие места по порядку: сначала предложенные в чате, дальше ближайшие к центру встречи с учётом оценок. */
+  // deno-lint-ignore no-explicit-any
+  async candidates(roundId, place) {
+    if (place.kind === "top") {
+      return (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
+        where v.is_active and v.city = 'Москва' and vr.n > 0 and (${place.price ?? null}::int is null or v.price_level = ${place.price ?? null})
+        order by vr.place desc, vr.n desc limit 100`).map((x) => x.id);
+    }
+    const all = await this.sql`select * from venues where is_active and city = 'Москва'
+      and (${place.kind ?? null}::text is null or kind = ${place.kind ?? null})
+      and (${place.price ?? null}::int is null or price_level = ${place.price ?? null})`;
+    const ranked = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? void 0, place.vibe ?? void 0))).filter((x) => !place.mid || x.km <= 8).slice(0, 150).map((x) => x.venue.id);
+    const mentioned = (place.mentioned ?? []).map((x) => x.id).filter((id) => !!id && ranked.includes(id));
+    return [...mentioned, ...ranked.filter((id) => !mentioned.includes(id))];
+  }
+  // deno-lint-ignore no-explicit-any
+  placesLink(place) {
+    const q = new URLSearchParams();
+    if (place.mid) {
+      q.set("lat", String(place.mid.lat.toFixed(5)));
+      q.set("lng", String(place.mid.lng.toFixed(5)));
+    }
+    if (place.center) q.set("near", place.center);
+    if (place.kind) q.set("kind", place.kind);
+    if (place.price) q.set("price", String(place.price));
+    const s = q.toString();
+    return `${this.env.placesUrl}${s ? `?${s}` : ""}`;
   }
   // ---------- кнопки ----------
   // deno-lint-ignore no-explicit-any
@@ -1114,9 +1203,29 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         await this.edit(chatId, msgId, await this.reviewText(r.id), this.reviewKb(r.id));
         return this.answer(cb.id, `\u0421\u043F\u0430\u0441\u0438\u0431\u043E! ${b === "p" ? "\u041C\u0435\u0441\u0442\u043E" : "\u0410\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0430"}: ${"\u2605".repeat(score)}${"\u2606".repeat(5 - score)}. \u041A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u2014 \u043E\u0442\u0432\u0435\u0442\u043E\u043C \u043D\u0430 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435`);
       }
+      case "vm": {
+        const place = r.place ?? {};
+        const from0 = Math.max(12, place.limit ?? 12);
+        place.limit = from0 + 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.answer(cb.id, "\u0415\u0449\u0451 12 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432");
+        return this.showCarousel(r.id, from0, msgId === r.summary_message_id ? null : msgId);
+      }
+      case "pq": {
+        const place = r.place ?? {};
+        const lv = b === "all" ? null : Number(b);
+        place.price = c === "c" ? lv : place.price === lv ? null : lv;
+        place.limit = 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.answer(cb.id, place.price ? `${PRICES[place.price]} \xB7 ${PRICE_HINT[place.price]}` : "\u041B\u044E\u0431\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442");
+        if (c === "c") return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
+        await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
+        return this.renderSummary(r.id);
+      }
       case "vk": {
         const place = r.place ?? {};
         place.kind = b === "all" ? null : b;
+        place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.answer(cb.id);
         return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
@@ -1127,8 +1236,11 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         return this.sendTemp(
           chatId,
           r.id,
-          `\u{1F4CD} <b>\u0413\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F?</b>
-<i>\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043E\u0442 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C, \u0438\u043B\u0438 \u043F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u0442\u0435 \u043C\u0435\u0441\u0442\u043E. \u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443 \u2014 \u0437\u0430\u0442\u0435\u043C /collect, \u0438 \u044F \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B.</i>`,
+          `\u{1F3AF} <b>\u0424\u043E\u0440\u043C\u0430\u0442, \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0430 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442</b>
+<i>\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438, \u0447\u0442\u043E \u0432\u0430\u043C \u0431\u043B\u0438\u0436\u0435 \u2014 \u0441\u0432\u043E\u0434\u043A\u0430 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443.</i>
+
+\u{1F687} <b>\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0435\u0442\u0435?</b> \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 \xAB\u044F \u0441 \u041A\u0443\u0440\u0441\u043A\u043E\u0439\xBB. \u0417\u0430\u0442\u0435\u043C \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443\xBB \u2014 \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430 \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435.
+\u{1F4B0} \u0411\u044E\u0434\u0436\u0435\u0442 \u043D\u0430 \u0447\u0435\u043B\u043E\u0432\u0435\u043A\u0430: \u{1F4B8} ${PRICE_HINT[1]} \xB7 \u{1F4B0} ${PRICE_HINT[2]} \xB7 \u{1F48E} ${PRICE_HINT[3]}`,
           this.formatKb(r.id, place)
         );
       }
@@ -1140,7 +1252,8 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         else place.vibe = place.vibe === b ? null : b;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
-        return this.answer(cb.id);
+        await this.answer(cb.id);
+        return this.renderSummary(r.id);
       }
       case "ts":
       case "vp":
@@ -1413,7 +1526,9 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     return this.kb([
       Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`]),
       Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`]),
-      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`])
+      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`]),
+      Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`]),
+      [["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0432\u043E\u0434\u043A\u0443", `co:${roundId}`], ["\u{1F4CD} \u0421\u043C\u043E\u0442\u0440\u0435\u0442\u044C \u043C\u0435\u0441\u0442\u0430", `vc:${roundId}:0`]]
     ]);
   }
   // ---------- напоминания ----------
@@ -1698,6 +1813,11 @@ async function handleRequest(req, bot2) {
   const json = (o, status = 200) => new Response(JSON.stringify(o, null, 2), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...cors } });
   const key = url.searchParams.get("key");
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+  if (path.endsWith("/import") && req.method === "POST") {
+    if (key !== bot2.env.webhookSecret) return json({ error: "forbidden" }, 403);
+    const items = JSON.parse(await req.text());
+    return json({ ok: true, ...await bot2.importVenues(items) });
+  }
   if (path.endsWith("/metrics")) {
     const includeTest = url.searchParams.get("test") === "1";
     const [row] = await bot2.sql`select sobralis_metrics_v5(${includeTest}) as m`;
@@ -1705,7 +1825,7 @@ async function handleRequest(req, bot2) {
   }
   if (path.endsWith("/venues")) {
     const rows = await bot2.sql`select v.id, v.name, v.address, v.metro, v.formats, v.vibes, v.description, v.source_title, v.source_url, v.source_date::text as source_date,
-        v.kind, v.category, v.photo_url, v.maps_url, v.moderation, coalesce(vr.n, 0) as rating_n, vr.place::float as rating, vr.vibe::float as rating_vibe,
+        v.kind, v.category, v.photo_url, v.maps_url, v.moderation, v.lat, v.lng, v.avg_check, v.price_level, v.ya_rating, v.ya_reviews, v.origin, coalesce(vr.n, 0) as rating_n, vr.place::float as rating, vr.vibe::float as rating_vibe,
         (select coalesce(json_agg(x), '[]') from (select coalesce(summary, left(comment, 140)) as text, name, created_at::date::text as date from reviews
           where venue_id = v.id and comment is not null and not is_test order by created_at desc limit 3) x) as reviews
       from venues v left join venue_ratings vr on vr.venue_id = v.id where v.is_active order by v.name`;
