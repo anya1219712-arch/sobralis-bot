@@ -1147,27 +1147,42 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
   // deno-lint-ignore no-explicit-any
   async importVenues(items) {
     const FORM = { coffee: ["work", "friends"], restaurant: ["friends"], bar: ["friends", "party"] };
-    let added = 0, updated = 0;
     const today = this.now().toISOString().slice(0, 10);
-    for (const x of items) {
-      if (!x?.ya_id || !x.name || !["coffee", "restaurant", "bar"].includes(x.kind)) continue;
-      const pl = priceLevel(x.avg_check);
-      const [ex] = await this.sql`select id from venues where ya_id = ${String(x.ya_id)}`;
-      if (ex) {
-        await this.sql`update venues set avg_check = coalesce(${x.avg_check ?? null}, avg_check), price_level = coalesce(${pl}, price_level),
-          ya_rating = ${x.rating ?? null}, ya_reviews = ${x.reviews ?? null}, lat = coalesce(lat, ${x.lat ?? null}), lng = coalesce(lng, ${x.lng ?? null}),
-          photo_url = coalesce(photo_url, ${x.photo_url ?? null}), category = coalesce(category, ${x.category ?? null}) where id = ${ex.id}`;
-        updated++;
-        continue;
-      }
-      await this.sql`insert into venues (city, name, address, metro, formats, vibes, description, source_title, source_url, source_date,
-          kind, category, photo_url, maps_url, lat, lng, avg_check, price_level, ya_id, ya_rating, ya_reviews, origin)
-        values ('Москва', ${String(x.name).slice(0, 120)}, ${x.address ?? null}, ${x.metro ?? "\u2014"}, ${FORM[x.kind]}, '{}'::text[],
-          ${String(x.snippet || `${x.category ?? ""} \u0443 \u043C. ${x.metro ?? ""}`).slice(0, 300)}, 'Яндекс Карты', ${x.maps_url ?? `https://yandex.ru/maps/org/${x.ya_id}/`}, ${today},
-          ${x.kind}, ${x.category ?? null}, ${x.photo_url ?? null}, ${x.maps_url ?? null}, ${x.lat ?? null}, ${x.lng ?? null}, ${x.avg_check ?? null}, ${pl},
-          ${String(x.ya_id)}, ${x.rating ?? null}, ${x.reviews ?? null}, 'yandex')`;
-      added++;
-    }
+    const seen = /* @__PURE__ */ new Set();
+    const rows = items.filter((x) => x?.ya_id && x.name && ["coffee", "restaurant", "bar"].includes(x.kind) && !seen.has(String(x.ya_id)) && seen.add(String(x.ya_id))).map((x) => ({
+      ya_id: String(x.ya_id),
+      name: String(x.name).slice(0, 120),
+      address: x.address ?? null,
+      metro: x.metro ?? "\u2014",
+      formats: FORM[x.kind],
+      description: String(x.snippet || `${x.category ?? ""} \u0443 \u043C. ${x.metro ?? ""}`).slice(0, 300),
+      source_url: x.maps_url ?? `https://yandex.ru/maps/org/${x.ya_id}/`,
+      kind: x.kind,
+      category: x.category ?? null,
+      photo_url: x.photo_url ?? null,
+      maps_url: x.maps_url ?? null,
+      lat: x.lat ?? null,
+      lng: x.lng ?? null,
+      avg_check: x.avg_check ?? null,
+      price_level: priceLevel(x.avg_check),
+      ya_rating: x.rating ?? null,
+      ya_reviews: x.reviews ?? null
+    }));
+    if (!rows.length) return { added: 0, updated: 0 };
+    const res = await this.sql`
+      insert into venues (city, name, address, metro, formats, vibes, description, source_title, source_url, source_date,
+        kind, category, photo_url, maps_url, lat, lng, avg_check, price_level, ya_id, ya_rating, ya_reviews, origin)
+      select 'Москва', x.name, x.address, x.metro, x.formats, '{}'::text[], x.description, 'Яндекс Карты', x.source_url, ${today}::date,
+        x.kind, x.category, x.photo_url, x.maps_url, x.lat, x.lng, x.avg_check, x.price_level, x.ya_id, x.ya_rating, x.ya_reviews, 'yandex'
+      from jsonb_to_recordset(${this.sql.json(rows)}) as x(ya_id text, name text, address text, metro text, formats text[], description text,
+        source_url text, kind text, category text, photo_url text, maps_url text, lat float8, lng float8, avg_check text, price_level int2,
+        ya_rating real, ya_reviews int)
+      on conflict (ya_id) where ya_id is not null do update set
+        avg_check = coalesce(excluded.avg_check, venues.avg_check), price_level = coalesce(excluded.price_level, venues.price_level),
+        ya_rating = excluded.ya_rating, ya_reviews = excluded.ya_reviews, lat = coalesce(venues.lat, excluded.lat), lng = coalesce(venues.lng, excluded.lng),
+        photo_url = coalesce(venues.photo_url, excluded.photo_url), category = coalesce(venues.category, excluded.category)
+      returning (xmax = 0) as inserted`;
+    const added = res.filter((x) => x.inserted).length, updated = res.length - added;
     await this.event("venues_imported", { props: { added, updated } });
     return { added, updated };
   }
