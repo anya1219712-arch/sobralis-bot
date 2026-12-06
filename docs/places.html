@@ -15,7 +15,12 @@
   .chip { border:1px solid var(--line); background:var(--card); border-radius:999px; padding:6px 12px; cursor:pointer; font:inherit; color:var(--ink); }
   .chip.on { background:var(--ink); color:#fff; border-color:var(--ink); }
   .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:6px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; overflow:hidden; display:flex; flex-direction:column; }
+  .card .body { padding:14px 16px 16px; display:flex; flex-direction:column; gap:6px; flex:1; }
+  .card img { width:100%; aspect-ratio: 3 / 2; object-fit:cover; background:var(--line); display:block; }
+  .card .ph { width:100%; aspect-ratio: 3 / 2; background:var(--line); }
+  .cat { color: var(--muted); font-size:13px; }
+  .row2 { margin-top:-8px; }
   .card h2 { font-size:16px; margin:0; }
   .metro { color: var(--accent); font-weight:600; font-size:14px; }
   .tags { font-size:13px; color: var(--muted); }
@@ -28,7 +33,8 @@
 <main>
   <h1>Подборки мест «Собрались»</h1>
   <div class="sub">Места Москвы из свежих городских подборок. Бот берёт их отсюда, когда предлагает, где встретиться. У каждого места — ссылка на источник и дата подборки.</div>
-  <div class="filters" id="filters"></div>
+  <div class="filters" id="kinds"></div>
+  <div class="filters row2" id="filters"></div>
   <div class="grid" id="grid"><div class="empty">Загружаю…</div></div>
 </main>
 <script>
@@ -37,21 +43,25 @@
   const VIBES = { quiet: "🤫 Тихо", cozy: "🛋 Уютно", trendy: "✨ Модно, новое", loud: "🔊 Шумно" };
   const MON = ["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" })[c]);
-  let all = [], filter = null;
+  const KINDS = { coffee: "☕ Кофейни и кафе", restaurant: "🍽 Рестораны", bar: "🍸 Бары" };
+  let all = [], filter = null, kind = null;
   function render() {
-    const list = filter ? all.filter((v) => v.formats.includes(filter) || v.vibes.includes(filter)) : all;
+    const list = all.filter((v) => (!filter || v.formats.includes(filter) || v.vibes.includes(filter)) && (!kind || v.kind === kind));
     document.getElementById("grid").innerHTML = list.length ? list.map((v) => {
       const d = new Date(v.source_date);
-      const maps = "https://yandex.ru/maps/?text=" + encodeURIComponent(`${v.name} ${v.address ?? ""} Москва`);
-      return `<article class="card"><h2>${esc(v.name)}</h2><div class="metro">м. ${esc(v.metro)}</div>
+      const maps = v.maps_url || "https://yandex.ru/maps/?text=" + encodeURIComponent(`${v.name} ${v.address ?? ""} Москва`);
+      return `<article class="card">${v.photo_url ? `<img src="${esc(v.photo_url)}" alt="${esc(v.name)}" loading="lazy" referrerpolicy="no-referrer">` : `<div class="ph"></div>`}<div class="body"><h2>${esc(v.name)}</h2>${v.category ? `<div class="cat">${esc(v.category)}</div>` : ""}<div class="metro">м. ${esc(v.metro)}</div>
         <div>${esc(v.description)}</div>
         <div class="tags">${v.formats.map((f) => FORMATS[f]).join(" ")} · ${v.vibes.map((x) => VIBES[x]).join(" ")}</div>
-        <div class="links"><a href="${maps}" target="_blank" rel="noopener">Яндекс.Карты</a>
-        <a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}, ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}</a></div></article>`;
+        <div class="links"><a href="${maps}" target="_blank" rel="noopener">Маршрут</a>
+        <a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}, ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}</a></div></div></article>`;
     }).join("") : `<div class="empty">Ничего не нашлось.</div>`;
     document.getElementById("filters").innerHTML = [["", "Все"], ...Object.entries(FORMATS), ...Object.entries(VIBES)]
       .map(([k, t]) => `<button class="chip ${filter === (k || null) ? "on" : ""}" data-k="${k}">${t}</button>`).join("");
-    document.querySelectorAll(".chip").forEach((b) => b.onclick = () => { filter = b.dataset.k || null; render(); });
+    document.getElementById("kinds").innerHTML = [["", "Все места"], ...Object.entries(KINDS)]
+      .map(([k, t]) => `<button class="chip ${kind === (k || null) ? "on" : ""}" data-kind="${k}">${t}</button>`).join("");
+    document.querySelectorAll("#filters .chip").forEach((b) => b.onclick = () => { filter = b.dataset.k || null; render(); });
+    document.querySelectorAll("#kinds .chip").forEach((b) => b.onclick = () => { kind = b.dataset.kind || null; render(); });
   }
   fetch(API).then((r) => r.json()).then((rows) => { all = rows; render(); })
     .catch(() => { document.getElementById("grid").innerHTML = `<div class="empty">Не удалось загрузить подборку. Обновите страницу через минуту.</div>`; });
