@@ -78,12 +78,13 @@ export class UserError extends Error {}
 // Боту они доступны, если у владельца бота есть Telegram Premium. Если Telegram
 // откажет, сообщение уйдёт с обычными эмодзи (см. Bot.send).
 const PREMIUM_EMOJI: Record<string, string> = {
-  "📅": "5413879192267805083", "🗓": "5413879192267805083", "⏱": "5897851045077324433",
-  "⏰": "5413704112220949842", "✅": "5427009714745517609", "✏️": "5334673106202010226",
-  "🎉": "5436040291507247633", "👋": "5472055112702629499", "👍": "5469770542288478598",
-  "👥": "5372926953978341366", "📊": "5431577498364158238", "😕": "5373272140499918095",
-  "🙌": "5469645992531862101", "🤔": "5370724846936267183", "🧪": "5411512278740640309",
-  "⚠️": "5447644880824181073",
+  // набор «Editor by @weddywood_ru»
+  "📋": "5906878465038096232", "🗓": "5906800373942719982", "📍": "5908815967734995549",
+  "✅": "5823716593833613465", "🤔": "5823495372953098399", "🙅": "5836694271310173727",
+  "⭐": "5821223923664033664", "2️⃣": "5821152399573654090", "3️⃣": "5821066113680676555",
+  "🎉": "5911384499911923592", "🔔": "5836672482941080791", "⏰": "5836672482941080791",
+  "👥": "5821109063353637050", "🔁": "5836718907242584157", "💬": "5820975760453671604",
+  "🧪": "5823511212792485610", "➡️": "5821250616885778476", "⚠️": "5837189841816656129",
 };
 const EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
 export function premiumize(html: string) {
@@ -203,7 +204,7 @@ export class Bot {
       if (u.callback_query) return await this.onCallback(u.callback_query);
       if (u.message) return await this.onMessage(u.message);
     } catch (e) {
-      const userMsg = e instanceof UserError ? e.message : "⚠️ Не удалось сохранить, повторите через минуту.";
+      const userMsg = e instanceof UserError ? e.message : "⚠️ Не получилось сохранить. Попробуйте через минуту.";
       if (!(e instanceof UserError)) console.error("update failed", e);
       if (u.callback_query) await this.answer(u.callback_query.id, userMsg, true);
       else if (chatId) await this.sendTemp(chatId, null, userMsg, u.message ? { reply_to_message_id: u.message.message_id } : {}).catch(() => null);
@@ -226,18 +227,20 @@ export class Bot {
 
     if (chat.type === "private") {
       return this.send(chat.id,
-        `Привет! Я <b>Собрались</b> — помогаю группе договориться о встрече и не засоряю чат.\n\n` +
-        `1. Добавьте меня в групповой чат и напишите там <b>/plan Название</b> — я пришлю опрос «Кто идёт?».\n` +
-        `2. Обсуждайте как обычно — я молча читаю, кто когда может и какие места предлагают.\n` +
-        `3. Когда будете готовы — <b>/collect</b> или «@${(await this.getMe()).username} собери». Пришлю одну сводку: участники, лучшее время и места.\n` +
-        `4. Выберите время и место — я закреплю встречу и напомню в день встречи.`);
+        `<b>Собрались</b> · сервис для групповых встреч\n` +
+        `<i>Время и место — без длинной переписки.</i>\n\n` +
+        `➡️ <b>/plan</b> Название — опрос «Кто идёт?»\n` +
+        `💬 Обсуждаете как обычно — я учитываю, кто когда может\n` +
+        `📋 <b>/collect</b> — одна сводка: участники, время, место\n` +
+        `✅ Выбор фиксирую, закрепляю и напоминаю\n\n` +
+        `<i>Добавьте меня в рабочий чат, чтобы начать.</i>`);
     }
 
     await this.sql`insert into chats (id, title) values (${chat.id}, ${chat.title ?? null})
       on conflict (id) do update set title = excluded.title`;
     const me = await this.getMe();
     if (msg.new_chat_members?.some((m: { id: number }) => m.id === me.id)) {
-      return this.sendTemp(chat.id, null, `Всем привет! Я помогу договориться о встрече и не буду спамить. Начните планирование: /plan Название`);
+      return this.sendTemp(chat.id, null, `Здравствуйте. Я <b>Собрались</b> — помогу договориться о встрече без лишних сообщений.\n<i>Начать:</i> <b>/plan Название</b>`);
     }
 
     const cmd = text.match(/^\/([a-z_]+)(?:@(\w+))?\s*([\s\S]*)$/i);
@@ -265,19 +268,20 @@ export class Bot {
       case "start":
       case "help":
         return this.sendTemp(chatId, null,
-          `<b>Как я работаю</b>\n` +
-          `/plan Название — начать планирование: пришлю опрос «Кто идёт?»\n` +
-          `Дальше обсуждайте как обычно — я молча читаю и ничего не пишу.\n` +
-          `/collect — собрать сводку: участники, лучшее время и места (или «@${(await this.getMe()).username} собери»)\n` +
-          `/places — подборка мест\n/remind — настроить напоминания\n/status — что сейчас планируем\n/stop — отменить планирование\n` +
-          `/testmode — учебный режим (записи не попадут в реальные метрики)` +
-          (this.env.dashboardUrl ? `\n/metrics — панель метрик` : ""));
+          `<b>Собрались</b> · как это работает\n\n` +
+          `➡️ <b>/plan</b> Название — опрос «Кто идёт?»\n` +
+          `<i>Дальше — обычная переписка, я не вмешиваюсь.</i>\n` +
+          `📋 <b>/collect</b> — сводка: участники, время, место\n` +
+          `<i>или «@${(await this.getMe()).username} собери»</i>\n\n` +
+          `<blockquote expandable><b>Ещё</b>\n/places — подборка мест\n/remind — напоминания\n/status — текущий статус\n/stop — отменить планирование\n` +
+          `/testmode — учебный режим, без записи в метрики` +
+          (this.env.dashboardUrl ? `\n/metrics — панель метрик` : "") + `</blockquote>`);
       case "plan":
       case "new": {
         const exists = await this.activeRound(chatId);
         if (exists) {
           const [m] = await this.sql`select title from meetings where id = ${exists.meeting_id}`;
-          throw new UserError(`Уже планируем «${m.title}». /collect — сводка, /stop — отменить.`);
+          throw new UserError(`Уже идёт планирование «${m.title}». Сводка — /collect, отмена — /stop.`);
         }
         return this.startPlan(chatId, from, arg);
       }
@@ -286,26 +290,26 @@ export class Bot {
         return this.collect(chatId, from);
       case "places": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("Сейчас ничего не планируем. Начните: /plan Название");
+        if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
         return this.showCarousel(r.id, 0, null);
       }
       case "remind": {
         const r = await this.activeRound(chatId) ?? (await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
           where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`)[0];
-        if (!r) throw new UserError("Сейчас нет встреч. Начните: /plan Название");
+        if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
         return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
       }
       case "status": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("Сейчас ничего не планируем. Начните: /plan Название");
+        if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
         const { m } = await this.roundCtx(r.id);
         const ps = await this.participants(r.id);
         const [{ n }] = await this.sql`select count(*)::int as n from chat_log where round_id = ${r.id}`;
-        return this.sendTemp(chatId, r.id, `📋 Планируем «${esc(m.title)}»\n${this.peopleLine(ps)}\nСообщений в обсуждении: ${n}\nКогда будете готовы — /collect`);
+        return this.sendTemp(chatId, r.id, `📋 <b>«${esc(m.title)}»</b> · в работе\n\n${this.peopleLine(ps)}\n\n<i>Сообщений в обсуждении: ${n}. Сводка — /collect</i>`);
       }
       case "stop": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("Сейчас ничего не планируем.");
+        if (!r) throw new UserError("Активной встречи нет.");
         const { m } = await this.roundCtx(r.id);
         await this.sql`update rounds set status = 'closed', next_round_at = null where id = ${r.id}`;
         await this.sql`update meetings set status = 'stopped' where id = ${m.id}`;
@@ -315,24 +319,24 @@ export class Bot {
         if (r.summary_message_id) await this.del(chatId, r.summary_message_id);
         await this.cleanup(chatId, r.id);
         await this.event("plan_stopped", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test });
-        return this.sendTemp(chatId, null, `⏹ Планирование «${esc(m.title)}» отменено, переписку я забыла.`);
+        return this.sendTemp(chatId, null, `Планирование «${esc(m.title)}» отменено. <i>Переписка удалена из памяти.</i>`);
       }
       case "testmode": {
         const [c] = await this.sql`update chats set is_test = not is_test where id = ${chatId} returning is_test`;
         return this.sendTemp(chatId, null, c.is_test
-          ? "🧪 Учебный режим: новые встречи этого чата — тестовые и не попадут в реальные метрики. Напоминания приходят чаще, /nextweek — запустить следующую неделю сразу."
+          ? "🧪 <b>Учебный режим включён</b>\n<i>Новые встречи не попадут в метрики, напоминания приходят чаще. /nextweek — запустить следующую неделю.</i>"
           : "Учебный режим выключен.");
       }
       case "nextweek": {
         const [c] = await this.sql`select is_test from chats where id = ${chatId}`;
-        if (!c?.is_test) throw new UserError("Команда работает только в учебном режиме (/testmode).");
+        if (!c?.is_test) throw new UserError("Команда доступна в учебном режиме (/testmode).");
         await this.sql`update rounds set next_round_at = ${this.now()} where next_round_at is not null
           and meeting_id in (select id from meetings where chat_id = ${chatId})`;
         await this.tick();
         return;
       }
       case "metrics":
-        return this.sendTemp(chatId, null, this.env.dashboardUrl ? `📊 Панель метрик: ${this.env.dashboardUrl}` : "Панель метрик пока не настроена.");
+        return this.sendTemp(chatId, null, this.env.dashboardUrl ? `<b>Панель метрик</b>\n${this.env.dashboardUrl}` : "Панель метрик пока не настроена.");
     }
   }
 
@@ -377,18 +381,18 @@ export class Bot {
   peopleLine(ps: { name: string; status: string }[]) {
     const by = (s: string) => ps.filter((p) => p.status === s).map((p) => esc(p.name));
     const go = by("going"), maybe = by("maybe"), no = by("no");
-    if (!ps.length) return "В опросе пока никто не отметился.";
-    return [go.length ? `✅ Идут: ${go.join(", ")}` : "", maybe.length ? `🤔 Думают: ${maybe.join(", ")}` : "", no.length ? `🙅 Не смогут: ${no.join(", ")}` : ""]
+    if (!ps.length) return "<i>В опросе пока никто не отметился.</i>";
+    return [go.length ? `✅ <b>Идут</b> · ${go.join(", ")}` : "", maybe.length ? `🤔 <b>Думают</b> · ${maybe.join(", ")}` : "", no.length ? `🙅 <b>Не смогут</b> · ${no.join(", ")}` : ""]
       .filter(Boolean).join("\n");
   }
   async plashkaText(roundId: string) {
     const { r, m } = await this.roundCtx(roundId);
     const me = await this.getMe();
     return (m.is_test ? "🧪 <i>учебная встреча</i>\n" : "") +
-      `🗓 <b>Планируем «${esc(m.title)}»</b>${r.number > 1 ? ` · неделя ${r.number}` : ""}\n` +
-      `Отметьтесь в опросе выше — время и пожелания учитываю только у тех, кто отметился. Передумали — переголосуйте.\n\n` +
+      `🗓 <b>«${esc(m.title)}»</b> · собираем участников${r.number > 1 ? ` · неделя ${r.number}` : ""}\n` +
+      `<i>Отметьтесь в опросе выше — время и пожелания учитываю только у участников.</i>\n\n` +
       `${this.peopleLine(await this.participants(r.id))}\n\n` +
-      `Обсуждайте как обычно, я молча читаю. Когда будете готовы — /collect или «@${me.username} собери».`;
+      `<i>Когда будете готовы — /collect или «@${me.username} собери».</i>`;
   }
 
   // deno-lint-ignore no-explicit-any
@@ -414,10 +418,10 @@ export class Bot {
   // deno-lint-ignore no-explicit-any
   async collect(chatId: number, from: any) {
     const r = await this.activeRound(chatId);
-    if (!r) throw new UserError("Сейчас ничего не планируем. Начните: /plan Название");
+    if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
     const { m } = await this.roundCtx(r.id);
     const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
-    if (!ps.length) throw new UserError("Пока никто не отметился в опросе «Кто идёт?» — отметьтесь, и я соберу сводку.");
+    if (!ps.length) throw new UserError("В опросе «Кто идёт?» пока нет отметок — сводку соберу после них.");
     const log: { user_id: number; name: string; text: string }[] =
       await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
     await this.sql`update rounds set collects = collects + 1 where id = ${r.id}`;
@@ -517,27 +521,30 @@ export class Bot {
     const slots: Slot[] = r.proposed_slots ?? [];
     const place = r.place ?? {};
     const names = new Map(ps.map((p) => [p.user_id, p.name]));
-    let t = `📋 <b>«${esc(m.title)}» — сводка</b>\n\n<b>Участники</b> (проверьте список — если кто-то передумал, переголосуйте в опросе):\n${this.peopleLine(ps)}\n`;
-    if (an.noData?.length) t += `<i>Не нашла, когда могут: ${an.noData.map(esc).join(", ")} — напишите в чат, и снова /collect.</i>\n`;
+    let t = `📋 <b>«${esc(m.title)}» · сводка</b>\n\n👥 <b>Участники</b>\n${this.peopleLine(ps)}\n`;
+    if (an.noData?.length) t += `<i>Нет данных по времени: ${an.noData.map(esc).join(", ")}. Напишите в чат и повторите /collect.</i>\n`;
     if (an.noneWeek?.length) t += `<i>На этой неделе не смогут: ${an.noneWeek.map(esc).join(", ")}.</i>\n`;
-    t += `\n<b>🗓 Время</b>${r.picked_slot ? "" : ` (${fmtDur(m.duration_min)})`}\n`;
-    if (r.picked_slot) t += `✅ ${slotText(r.created_at, r.picked_slot, true)}\n`;
-    else if (!slots.length) t += `Пока не из чего выбрать: напишите в чат, когда можете, например «чт после 19», и снова /collect.\n`;
+    t += `\n🗓 <b>Время</b>${r.picked_slot ? "" : ` · ${fmtDur(m.duration_min)}`}\n`;
+    if (r.picked_slot) t += `✅ <b>${slotText(r.created_at, r.picked_slot, true)}</b>\n`;
+    else if (!slots.length) t += `<i>Пока мало данных. Напишите в чат, когда удобно — например, «чт после 19», — и повторите /collect.</i>\n`;
     else t += slots.map((s, i) => {
-      const who = s.who.length === s.total ? "подходит всем" : `подходит ${s.who.length} из ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}`;
-      return `${i === 0 ? "⭐" : `${i + 1}.`} ${slotText(r.created_at, s)} — ${who}`;
+      const who = s.who.length === s.total ? "<i>всем удобно</i>" : `<i>${s.who.length} из ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
+      return `${["⭐", "2️⃣", "3️⃣"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(r.created_at, s)}</b>` : slotText(r.created_at, s)} — ${who}`;
     }).join("\n") + "\n";
-    t += `\n<b>📍 Место</b>\n`;
+    t += `\n📍 <b>Место</b>\n`;
     const st = Object.values(place.stations ?? {}) as { name: string; station: string }[];
-    if (place.chosen && place.chosen !== "none") t += `✅ ${esc(place.chosen_name ?? "")}\n`;
-    else if (place.chosen === "none") t += `Решите сами 🙂\n`;
+    if (place.chosen && place.chosen !== "none") t += `✅ <b>${esc(place.chosen_name ?? "")}</b>\n`;
+    else if (place.chosen === "none") t += `<i>Выбираете сами.</i>\n`;
     else {
-      if (st.length) t += `Откуда едут: ${st.map((x) => `${esc(x.name)} — ${esc(x.station)}`).join(", ")}${place.center ? ` → середина около м. ${esc(place.center)}` : ""}\n`;
-      if (place.mentioned?.length) t += `В чате предлагали: ${place.mentioned.map((x: { name: string; by?: string }) => `${esc(x.name)}${x.by ? ` (${esc(x.by)})` : ""}`).join(", ")}\n`;
-      if (place.format || place.vibe) t += `Формат: ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ")}\n`;
-      if (!st.length && !place.mentioned?.length) t += `О месте ещё не говорили. Нажмите «Обсудить место» или сразу посмотрите подборку.\n`;
+      if (place.center) t += `Удобнее всего — около <b>м. ${esc(place.center)}</b>\n`;
+      const det: string[] = [];
+      if (st.length) det.push(`<b>Откуда едут</b>\n${st.map((x) => `${esc(x.name)} — ${esc(x.station)}`).join("\n")}`);
+      if (place.mentioned?.length) det.push(`<b>Предлагали</b>\n${place.mentioned.map((x: { name: string; by?: string }) => `${esc(x.name)}${x.by ? ` · ${esc(x.by)}` : ""}`).join("\n")}`);
+      if (place.format || place.vibe) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ")}`);
+      if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>\n`;
+      if (!st.length && !place.mentioned?.length) t += `<i>Место ещё не обсуждали — откройте подборку или «Обсудить место».</i>\n`;
     }
-    if (an.via === "llm") t += `\n<i>Сводку помогла собрать нейросеть — проверьте, всё ли верно.</i>`;
+    if (an.via === "llm") t += `\n<i>Собрано с помощью ИИ — проверьте детали.</i>`;
     return t;
   }
   async summaryKb(roundId: string) {
@@ -550,7 +557,7 @@ export class Bot {
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
       rows.push([[`📍 Места${place.ranked?.length ? ` (${place.ranked.length})` : ""}`, `vc:${r.id}:0`], has ? ["🤝 Место решим сами", `pn:${r.id}`] : ["💬 Обсудить место", `pd:${r.id}`]]);
     }
-    rows.push([["🔄 Обновить сводку", `co:${r.id}`], ["🔔 Напоминания", `rs:${r.id}`]]);
+    rows.push([["🔄 Обновить", `co:${r.id}`], ["🔔 Напоминания", `rs:${r.id}`]]);
     return this.kb(rows);
   }
   async renderSummary(roundId: string) {
@@ -582,21 +589,21 @@ export class Bot {
       place.ranked = ids;
       await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     }
-    if (!ids.length) throw new UserError("В моей базе пока нет мест 😕");
+    if (!ids.length) throw new UserError("Подборка мест пока пуста.");
     const i = ((index % ids.length) + ids.length) % ids.length;
     const [v] = await this.sql`select * from venues where id = ${ids[i]}`;
     const by = (place.mentioned ?? []).find((x: { id?: number }) => x.id === v.id)?.by;
     const km = place.km?.[v.id];
-    const text = `📍 <b>${i + 1}/${ids.length} · ${esc(v.name)}</b>\nм. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` +
-      (km != null && place.center ? ` · ~${String(km).replace(".", ",")} км от середины` : "") + `\n` +
-      (by ? `💬 предлагал(а) в чате: ${esc(by)}\n` : "") +
-      `<i>${esc(v.description)}</i>\n` +
-      `${v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" ")} · ${v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")}\n` +
-      `<a href="${yandexMapsUrl(v)}">Яндекс.Карты</a> · <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a>`;
+    const text = `📍 <b>${esc(v.name)}</b>\nм. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` +
+      (km != null && place.center ? ` · <i>~${String(km).replace(".", ",")} км от центра встречи</i>` : "") + `\n` +
+      (by ? `💬 <i>Предложил(а) в чате: ${esc(by)}</i>\n` : "") +
+      `<blockquote>${esc(v.description)}</blockquote>\n` +
+      `${v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" ")} · ${v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")}\n\n` +
+      `<a href="${yandexMapsUrl(v)}">Маршрут</a> · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
-      [{ text: "✅ Выбрать это место", callback_data: `vp:${r.id}:${v.id}` }],
-      ...(this.env.placesUrl ? [[{ text: "🌐 Все наши подборки", url: this.env.placesUrl }]] : []),
+      [{ text: "✅ Выбрать", callback_data: `vp:${r.id}:${v.id}` }],
+      ...(this.env.placesUrl ? [[{ text: "Все подборки", url: this.env.placesUrl }]] : []),
     ] } };
     if (messageId) return this.edit(m.chat_id, messageId, text, kb);
     const prev = await this.session(`car:${r.id}`);
@@ -627,7 +634,7 @@ export class Bot {
         await this.answer(cb.id);
         const place = r.place ?? {};
         return this.sendTemp(chatId, r.id,
-          `📍 <b>Где встречаемся?</b>\nНапишите в чат, от какого метро удобно ехать, или киньте место, которое нравится. Выберите формат и атмосферу — когда обсудите, /collect, и я подберу варианты.`,
+          `📍 <b>Где встречаемся?</b>\n<i>Напишите в чат, от какого метро удобно ехать, или предложите место. Отметьте формат и атмосферу — затем /collect, и я подберу варианты.</i>`,
           this.formatKb(r.id, place));
       }
       case "pf": case "pv": {
@@ -640,17 +647,17 @@ export class Bot {
         return this.answer(cb.id);
       }
       case "ts": {
-        if (!isMember) return this.answer(cb.id, "Выбирать могут те, кто отметился в опросе «Иду» или «Пока не знаю»", true);
+        if (!isMember) return this.answer(cb.id, "Выбирать могут участники опроса — «Иду» или «Пока не знаю»", true);
         const slot: Slot | undefined = r.proposed_slots?.[Number(b)];
-        if (!slot) return this.answer(cb.id, "Варианта уже нет — обновите сводку", true);
+        if (!slot) return this.answer(cb.id, "Вариант устарел — обновите сводку", true);
         await this.sql`update rounds set picked_slot = ${this.sql.json(slot)} where id = ${r.id}`;
         await this.event("slot_picked", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { slot } });
         if ((r.place ?? {}).chosen) return this.finalize(r.id, from);
         await this.renderSummary(r.id);
-        return this.answer(cb.id, "Время выбрано ✅ Осталось место — откройте «Места» или «Место решим сами».", true);
+        return this.answer(cb.id, "Время выбрано. Осталось место — «Места» или «Место решим сами».", true);
       }
       case "vp": case "pn": {
-        if (!isMember) return this.answer(cb.id, "Выбирать могут те, кто отметился в опросе «Иду» или «Пока не знаю»", true);
+        if (!isMember) return this.answer(cb.id, "Выбирать могут участники опроса — «Иду» или «Пока не знаю»", true);
         const place = r.place ?? {};
         if (kind === "pn") { place.chosen = "none"; place.chosen_name = null; }
         else {
@@ -663,7 +670,7 @@ export class Bot {
         if (msgId !== r.summary_message_id && kind === "vp") await this.del(chatId, msgId);
         if (r.picked_slot) return this.finalize(r.id, from);
         await this.renderSummary(r.id);
-        return this.answer(cb.id, "Место выбрано ✅ Осталось выбрать время в сводке.", true);
+        return this.answer(cb.id, "Место выбрано. Осталось время — в сводке.", true);
       }
       case "rs": await this.answer(cb.id); return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
       case "rn": { // напоминания, пока не договорились
@@ -688,7 +695,7 @@ export class Bot {
         await this.sql`update rounds set next_round_at = ${weekly && r.event_at ? addDays(new Date(r.event_at), 1) : null} where id = ${r.id}`;
         const [nr] = await this.sql`select * from rounds where id = ${r.id}`;
         await this.edit(chatId, msgId, await this.cardText(nr.id), this.cardKb(nr));
-        return this.answer(cb.id, weekly ? "Через неделю сама начну планирование заново 🔁" : "Повтор выключен");
+        return this.answer(cb.id, weekly ? "Через неделю запущу планирование автоматически" : "Повтор выключен");
       }
     }
     return this.answer(cb.id);
@@ -709,7 +716,7 @@ export class Bot {
   remindText(r: any) {
     const every = r.remind_every_days === 0 ? "не напоминаю" : r.remind_every_days === 1 ? "раз в день" : `раз в ${r.remind_every_days} дня`;
     const day = { morning: "утром в день встречи", day_before: "за день, вечером", "2h": "за 2 часа", off: "не напоминаю" }[r.day_reminder as string];
-    return `🔔 <b>Напоминания</b>\nПока не договорились: <b>${every}</b> (в ${r.remind_hour ?? 12}:00)\nО самой встрече: <b>${day}</b>`;
+    return `🔔 <b>Напоминания</b>\n<i>До договорённости:</i> <b>${every}</b>${r.remind_every_days === 0 ? "" : ` · в ${r.remind_hour ?? 12}:00`}\n<i>О встрече:</i> <b>${day}</b>`;
   }
   // deno-lint-ignore no-explicit-any
   remindKb(r: any) {
@@ -754,10 +761,13 @@ export class Bot {
     const ps = await this.participants(r.id);
     const place = r.place ?? {};
     const day = { morning: "утром в день встречи", day_before: "накануне вечером", "2h": "за 2 часа", off: "не буду" }[r.day_reminder as string];
-    return `🎉 <b>«${esc(m.title)}» — договорились!</b>\n🗓 ${slotText(r.created_at, slot, true)}\n` +
-      (place.chosen && place.chosen !== "none" ? `📍 ${esc(place.chosen_name)}${place.chosen_url ? ` · <a href="${place.chosen_url}">карта</a>` : ""}\n` : "") +
-      `👥 ${this.peopleLine(ps).replace(/\n/g, " · ")}\n\n` +
-      `🔔 Напомню: ${day}.` + (m.recurrence === "weekly" ? `\n🔁 Через неделю сама начну планирование заново.` : "");
+    const going = ps.filter((p) => p.status === "going").map((p) => esc(p.name));
+    const maybe = ps.filter((p) => p.status === "maybe").map((p) => esc(p.name));
+    return `🎉 <b>«${esc(m.title)}» · встреча назначена</b>\n\n` +
+      `🗓 <b>${slotText(r.created_at, slot, true)}</b>\n` +
+      (place.chosen && place.chosen !== "none" ? `📍 <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` · <a href="${place.chosen_url}">маршрут</a>` : ""}\n` : "") +
+      (going.length ? `👥 ${going.join(", ")}${maybe.length ? ` <i>+ под вопросом: ${maybe.join(", ")}</i>` : ""}\n` : "") +
+      `\n<i>${r.day_reminder === "off" ? "Напоминание отключено" : `Напомню ${day}`}.${m.recurrence === "weekly" ? " Следующую неделю запланирую автоматически." : ""}</i>`;
   }
   // deno-lint-ignore no-explicit-any
   cardKb(r: any) {
@@ -800,7 +810,7 @@ export class Bot {
       const prev = await this.session(`nudge:${r.id}`);
       if (prev?.id) await this.del(m.chat_id, prev.id);
       const sent = await this.sendTemp(m.chat_id, r.id,
-        `⏰ Встреча «${esc(m.title)}» ещё не назначена. В опросе отметились: ${ps.length}.\nКогда будете готовы — нажмите кнопку, я соберу сводку.`,
+        `⏰ <b>«${esc(m.title)}»</b> · время ещё не выбрано\n<i>Отметились в опросе: ${ps.length}. Когда будете готовы — соберу сводку.</i>`,
         this.kb([[["📋 Собрать сводку", `co:${r.id}`], ["🔔 Настроить", `rs:${r.id}`]]])).catch(() => null);
       if (sent) await this.setSession(`nudge:${r.id}`, { id: sent.message_id });
       await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "not_agreed" } });
@@ -822,8 +832,8 @@ export class Bot {
       const ps = (await this.participants(r.id)).filter((p) => p.status === "going");
       const when = sameDay(now, ev) ? "Сегодня" : "Завтра";
       const place = r.place ?? {};
-      await this.send(m.chat_id, `🔔 ${when} «${esc(m.title)}» в ${fmtTime(r.confirmed_slot.start)}` +
-        (place.chosen && place.chosen !== "none" ? `, ${esc(place.chosen_name)}${place.chosen_url ? ` (<a href="${place.chosen_url}">карта</a>)` : ""}` : "") +
+      await this.send(m.chat_id, `🔔 <b>${when} · «${esc(m.title)}»</b>\n🗓 <b>${fmtTime(r.confirmed_slot.start)}</b>` +
+        (place.chosen && place.chosen !== "none" ? `\n📍 ${esc(place.chosen_name)}${place.chosen_url ? ` · <a href="${place.chosen_url}">маршрут</a>` : ""}` : "") +
         (ps.length ? `\n👥 ${ps.map((p) => mention(p.user_id, p.name)).join(", ")}` : ""));
       await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "day_of", mode: r.day_reminder } });
       done.dayReminders++;
@@ -947,7 +957,7 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
       { command: "help", description: "Как пользоваться" },
     ];
     await bot.tg("setMyCommands", { commands });
-    await bot.tg("setMyDescription", { description: "Помогаю группе договориться о встрече и не спамлю: /plan — опрос «Кто идёт?», обсуждайте как обычно, /collect — одна сводка с лучшим временем и местами. Напомню в день встречи." }).catch(() => null);
+    await bot.tg("setMyDescription", { description: "Сервис для групповых встреч. /plan — опрос «Кто идёт?», /collect — одна сводка со временем и местом. Без лишних сообщений, с напоминанием в день встречи." }).catch(() => null);
     return json({ ok: true, webhook: hook, me: await bot.getMe() });
   }
   if (req.method === "POST") {
