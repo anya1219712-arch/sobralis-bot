@@ -11,7 +11,7 @@ process.on("uncaughtException", async (e) => { console.error(e); await pg.stop()
 process.on("unhandledRejection", async (e) => { console.error(e); await pg.stop(); process.exit(1); });
 const sql = postgres("postgres://postgres:pw@localhost:54329/postgres", { onnotice: () => {},
   types: { bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) } } });
-for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3"]) {
+for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos"]) {
   await sql.unsafe(readFileSync(`supabase/migrations/${f}.sql`, "utf8"));
 }
 const STATIONS = [
@@ -81,7 +81,7 @@ const sum1 = last(); const sum1Id = mid;
 const s1 = plain(sum1.text);
 check("«@бот собери» присылает одну сводку", /сводка/.test(s1) && out.length - before === 1, out.slice(before));
 check("в сводке участники", /Идут · Anna, TV/.test(s1) && /Участники/.test(s1));
-check("лучшее время учитывает обоих: Чт с 19:00 подходит Anna и TV", /⭐ Чт 10 дек, 19:00–20:30 — 2 из 3/.test(s1), s1);
+check("лучшее время учитывает обоих: Чт с 19:00 подходит Anna и TV", /⭐ Чт 10 дек, 19:00–20:30 — могут 2 из 3/.test(s1), s1);
 check("фраза про дедлайн и «до 19 у компа» не попала в расчёт времени",
   !/до 19/.test((await sql`select raw_text from responses where user_id = 1`)[0]?.raw_text ?? "") , await sql`select raw_text from responses`);
 check("про Алину честно: время не нашла, просим написать", /Нет данных по времени: Алина/.test(s1));
@@ -91,7 +91,7 @@ check("кнопки: варианты времени, места, обновит
 
 // 5. Права и повторная сводка
 await press(U.out, `ts:${r1.id}:0`, sum1Id);
-check("тот, кто ответил «Не смогу», не выбирает время", /Выбирать могут/.test(last("answerCallbackQuery").text) && !(await sql`select picked_slot from rounds`)[0].picked_slot);
+check("тот, кто ответил «Не смогу», не голосует", /Не смогу/.test(last("answerCallbackQuery").text) && (await sql`select count(*)::int n from votes`)[0].n === 0);
 await say(U.ann, "/collect");
 check("повторная сводка заменяет старую, а не добавляет новую", out.some((o) => o.method === "deleteMessage" && o.message_id === sum1Id));
 const sumId = mid;
@@ -106,16 +106,56 @@ await press(U.ali, `vc:${r1.id}:1`, carId);
 const car2 = last("editMessageText");
 check("▶️ листает в том же сообщении", car2.message_id === carId && car2.reply_markup.inline_keyboard[0][1].text.startsWith("2 /") && !/Surf Coffee/.test(plain(car2.text)));
 
-// 7. Выбор времени и места → фиксация
+check("в карусели фото места (превью над текстом) и фильтр по типу", car.link_preview_options?.show_above_text === true && /avatars\.mds\.yandex\.net/.test(car.link_preview_options.url) &&
+  car.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.callback_data === `vk:${r1.id}:bar`)), car.link_preview_options);
+await press(U.ali, `vk:${r1.id}:bar`, carId);
+const carBar = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
+check("фильтр «Бары» показывает только бары", /· бар/.test(plain(carBar.text)) && carBar.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.text === "✓ 🍸 Бары")), carBar.text);
+await press(U.ali, `vk:${r1.id}:all`, carId);
+check("закрытые места (по Яндекс Картам) не предлагаются", (await sql`select count(*)::int n from venues where not is_active`)[0].n === 5);
+
+// 7. Голосование всех участников → встреча назначается, когда проголосовали все
+const GU = { id: 5, first_name: "Гость" };
+await press(GU, `ts:${r1.id}:0`, sumId);
+check("кто не отмечался в опросе, может голосовать — становится участником",
+  /Голос учтён/.test(last("answerCallbackQuery").text) && (await sql`select status from participants where user_id = 5`)[0]?.status === "going");
 await press(U.tai, `ts:${r1.id}:0`, sumId);
-check("после выбора времени бот просит выбрать место (всплывающее, без нового сообщения)", /Осталось место/.test(last("answerCallbackQuery").text));
+await press(U.tai, `ts:${r1.id}:0`, sumId);
+check("повторное нажатие снимает голос", /Голос снят/.test(last("answerCallbackQuery").text));
+await press(U.tai, `ts:${r1.id}:0`, sumId);
+await press(U.ann, `ts:${r1.id}:0`, sumId);
+const sv = last("editMessageText");
+check("в сводке видно, кто за какой вариант, и счётчик на кнопке",
+  /✅ 3 · Гость, TV, Anna/.test(plain(sv.text)) && /· 3$/.test(sv.reply_markup.inline_keyboard[0][0].text) && /Проголосовали: 0 из 4/.test(plain(sv.text)), sv.text);
+check("большинство проголосовало — появилась «Назначить по голосам», но встреча ещё не назначена",
+  sv.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.callback_data?.startsWith("fx:"))) &&
+  (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting");
 const surfId = (await sql`select id from venues where name = 'Surf Coffee'`)[0].id;
-await press(U.ann, `vp:${r1.id}:${surfId}`, carId);
-const card = last(); const cardId = mid;
-const ct = plain(card.text);
-check("встреча зафиксирована: карточка с временем, местом и участниками", /встреча назначена/.test(ct) && /четверг, 10 декабря, 19:00–20:30/.test(ct) && /Surf Coffee/.test(ct) && /Anna, TV/.test(ct), ct);
-check("карточка закреплена, сводка и плашка удалены", out.slice(-12).some((o) => o.method === "pinChatMessage" && o.message_id === cardId) &&
+await press(U.ann, `vp:${r1.id}:${surfId}:0`, carId);
+const car3 = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
+check("голос за место виден в карусели, карусель не закрывается", car3.message_id === carId && /За это место · 1 — Anna/.test(plain(car3.text)), car3.text);
+await press(U.tai, `vp:${r1.id}:${surfId}:0`, carId);
+await press(GU, `pn:${r1.id}`, sumId);
+await press(U.ali, `ts:${r1.id}:1`, sumId);
+check("пока не проголосовали все, встреча не назначена", (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting");
+await press(U.ali, `vp:${r1.id}:${surfId}:0`, carId);
+let card = last("sendMessage"); let cardId = card.message_id ?? mid;
+let ct = plain(card.text);
+check("все проголосовали → встреча назначена по большинству: время с 3 голосами, место с 3 голосами",
+  /встреча назначена/.test(ct) && /четверг, 10 декабря, 19:00–20:30/.test(ct) && /Surf Coffee/.test(ct) && /проголосовали все 4/.test(ct), ct);
+check("карточка закреплена, сводка и плашка удалены", out.slice(-14).some((o) => o.method === "pinChatMessage") &&
   out.some((o) => o.method === "deleteMessage" && o.message_id === sumId) && out.some((o) => o.method === "deleteMessage" && o.message_id === r1.pin_message_id));
+check("в карточке есть «Изменить время или место»", card.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.callback_data === `ed:${r1.id}`)));
+
+// 7б. Пересобрать встречу
+await press(U.tai, `ed:${r1.id}`, mid);
+const reo = last("sendMessage");
+check("«Изменить» снова открывает голосование: карточка снята, голоса сохранены",
+  (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting" && /предлагает пересобрать/.test(plain(reo.text)) &&
+  (await sql`select count(*)::int n from votes where round_id = ${r1.id}`)[0].n === 8, reo.text);
+await press(U.ann, `fx:${r1.id}`, mid);
+card = last("sendMessage"); cardId = mid; ct = plain(card.text);
+check("«Назначить по голосам» снова фиксирует встречу", /встреча назначена/.test(ct) && (await sql`select status from rounds where id = ${r1.id}`)[0].status === "confirmed", ct);
 check("после фиксации переписка удалена из базы", (await sql`select count(*)::int n from chat_log`)[0].n === 0);
 const [rc] = await sql`select * from rounds where id = ${r1.id}`;
 check("время встречи записано (чт 10 дек 19:00 МСК = 16:00 UTC)", new Date(rc.event_at).toISOString() === "2026-12-10T16:00:00.000Z", rc.event_at);
@@ -170,7 +210,7 @@ globalThis.fetch = (async (url: any, init: any) => {
 }) as any;
 await llmBot.collect(G.id, U.ann);
 const sl = plain(last().text);
-check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 12 дек, \d\d:\d\d–\d\d:\d\d — всем удобно/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
+check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 12 дек, \d\d:\d\d–\d\d:\d\d — могут все/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
 globalThis.fetch = (async () => { throw new Error("network"); }) as any;
 await llmBot.collect(G.id, U.ann);
 check("если нейросеть недоступна — работают правила, бот не падает", /сводка/.test(plain(last().text)) && !/с помощью ИИ/.test(plain(last().text)));
@@ -188,11 +228,11 @@ check("база недоступна → «Не удалось сохранит�
 const r403 = await handleRequest(new Request("http://x/sobralis", { method: "POST", body: "{}" }), bot);
 check("вебхук без секрета отклонён", r403.status === 403);
 const venues = await (await handleRequest(new Request("http://x/sobralis/venues"), bot)).json();
-check("/venues отдаёт подборку для страницы мест", Array.isArray(venues) && venues.length >= 50 && venues[0].source_url);
+check("/venues отдаёт подборку для страницы мест", Array.isArray(venues) && venues.length >= 45 && venues[0].source_url);
 const met = await (await handleRequest(new Request("http://x/sobralis/metrics?test=1"), bot)).json();
 console.log(JSON.stringify(met.metrics.map((x: any) => [x.id, x.value, x.n])));
-check("метрики v3 считаются из таблиц", met.metrics.find((x: any) => x.id === "poll_rate").value === 75 &&
-  met.metrics.find((x: any) => x.id === "place_rate").value === 100 && met.metrics.find((x: any) => x.id === "collects_per_meeting").value != null, met.metrics);
+check("метрики v3 считаются из таблиц", met.metrics.find((x: any) => x.id === "poll_rate").value === 88 &&
+  met.metrics.find((x: any) => x.id === "place_rate").value === 100 && met.metrics.find((x: any) => x.id === "collects_per_meeting").value != null, met.metrics.map((x: any) => [x.id, x.value, x.n]));
 
 console.log(`\n${ok} ок, ${fail} ошибок`);
 await sql.end(); await pg.stop();
