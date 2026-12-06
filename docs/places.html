@@ -5,101 +5,171 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Собрались — где встретиться</title>
 <link rel="icon" href="avatar.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root { --bg:#16120e; --panel:#211b15; --card:#2a221a; --ink:#fbf4ea; --muted:#b8ab9a; --line:#3a3027; --accent:#f2a33a; --accent2:#ffcf7a; }
+  :root { --bg:#0f0d0b; --s1:#171410; --s2:#1e1a15; --ink:#f5efe6; --mut:#a39888; --dim:#6f665a; --line:rgba(245,239,230,.09); --acc:#e9a23b; }
   * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.5 "Inter", -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
-  a { color: var(--accent2); }
-  .hero { position:relative; padding:44px 20px 28px; background:
-      radial-gradient(1200px 400px at 50% -120px, rgba(242,163,58,.35), transparent 70%),
-      linear-gradient(180deg, rgba(22,18,14,.2), var(--bg)), url("avatar.jpg") center 35%/cover; }
-  .hero-in { max-width:1080px; margin:0 auto; }
-  .logo { font-weight:800; font-size:40px; letter-spacing:-.5px; display:flex; align-items:center; gap:10px; }
-  .sun { width:34px; height:34px; position:relative; }
-  .sun i { position:absolute; left:50%; top:50%; width:4px; height:12px; background:var(--accent); border-radius:2px; transform-origin:50% 22px; }
-  .sun b { position:absolute; inset:9px; border-radius:50%; background:var(--ink); }
-  .lead { color:var(--muted); max-width:640px; margin:8px 0 0; }
-  .near { display:inline-block; margin-top:14px; padding:6px 12px; border-radius:999px; background:rgba(242,163,58,.15); color:var(--accent2); font-weight:600; font-size:14px; }
-  main { max-width:1080px; margin:0 auto; padding:8px 16px 60px; }
-  .bar { position:sticky; top:0; z-index:5; background:linear-gradient(var(--bg) 80%, transparent); padding:12px 0 10px; }
-  .filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
-  .chip { border:1px solid var(--line); background:var(--panel); color:var(--ink); border-radius:999px; padding:7px 13px; cursor:pointer; font:inherit; font-size:14px; }
-  .chip.on { background:var(--accent); color:#1b140c; border-color:var(--accent); font-weight:600; }
-  .count { color:var(--muted); font-size:13px; margin:4px 0 12px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); gap:14px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; transition: transform .15s; }
-  .card:hover { transform: translateY(-2px); }
-  .ph { position:relative; aspect-ratio:3/2; background:#3a3027; }
-  .ph img { width:100%; height:100%; object-fit:cover; display:block; }
-  .badge { position:absolute; left:10px; top:10px; background:rgba(22,18,14,.78); backdrop-filter: blur(6px); color:var(--ink); border-radius:999px; padding:3px 10px; font-size:12px; }
-  .badge.r { left:auto; right:10px; color:var(--accent2); font-weight:700; }
-  .body { padding:14px 16px 16px; display:flex; flex-direction:column; gap:6px; flex:1; }
-  .card h2 { font-size:17px; margin:0; }
-  .meta { color:var(--muted); font-size:13px; }
-  .price { color:var(--accent2); font-weight:600; font-size:14px; }
-  .rev { font-size:13px; background:rgba(255,255,255,.04); border-radius:10px; padding:7px 9px; }
-  .rev i { color:var(--muted); font-style:normal; }
-  .watch { font-size:12px; color:#f0a35a; }
-  .links { margin-top:auto; display:flex; gap:14px; font-size:13px; padding-top:6px; }
-  .more { display:block; margin:22px auto 0; padding:12px 22px; border-radius:999px; border:0; background:var(--accent); color:#1b140c; font:inherit; font-weight:700; cursor:pointer; }
-  .empty { color:var(--muted); padding:30px 0; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 Inter, system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+  a { color:inherit; }
+  .wrap { max-width:1160px; margin:0 auto; padding:0 28px; }
+  .serif { font-family:Fraunces, Georgia, serif; font-weight:500; letter-spacing:-.01em; }
+  .eyebrow { font-size:12px; letter-spacing:.16em; text-transform:uppercase; color:var(--acc); font-weight:600; }
+
+  /* hero */
+  .hero { position:relative; min-height:520px; display:flex; align-items:flex-end; overflow:hidden; border-bottom:1px solid var(--line); }
+  .hero::before { content:""; position:absolute; inset:0; background:url("avatar.jpg") center 30%/cover; filter:saturate(.85); }
+  .hero::after { content:""; position:absolute; inset:0; background:linear-gradient(180deg, rgba(15,13,11,.35) 0%, rgba(15,13,11,.55) 45%, var(--bg) 100%); }
+  .hero .wrap { position:relative; z-index:1; padding-bottom:56px; width:100%; }
+  .brand { display:flex; align-items:center; gap:12px; font-weight:600; font-size:15px; letter-spacing:.02em; margin-bottom:28px; }
+  .brand img { width:34px; height:34px; border-radius:9px; object-fit:cover; }
+  h1 { font-size:clamp(40px, 6vw, 68px); line-height:1.02; margin:12px 0 18px; max-width:760px; }
+  .lead { color:#d9cfc2; max-width:560px; font-size:17px; margin:0 0 28px; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; }
+  .btn { display:inline-flex; align-items:center; gap:8px; padding:13px 22px; border-radius:12px; font-weight:600; font-size:14px; text-decoration:none; border:1px solid var(--line); background:rgba(23,20,16,.6); backdrop-filter:blur(8px); }
+  .btn.pri { background:var(--ink); color:#15120e; border-color:var(--ink); }
+  .near { margin-top:22px; font-size:13px; color:var(--mut); }
+  .near b { color:var(--ink); font-weight:600; }
+
+  /* CJM */
+  section { padding:72px 0; border-bottom:1px solid var(--line); }
+  .sec-h { display:flex; justify-content:space-between; align-items:end; gap:24px; margin-bottom:36px; flex-wrap:wrap; }
+  .sec-h h2 { font-size:clamp(28px,3.4vw,40px); margin:8px 0 0; }
+  .sec-h p { color:var(--mut); max-width:420px; margin:0; }
+  .cjm { display:grid; grid-template-columns:repeat(6, 1fr); border:1px solid var(--line); border-radius:18px; overflow:hidden; }
+  .step { padding:24px 20px 26px; background:var(--s1); border-right:1px solid var(--line); position:relative; }
+  .step:last-child { border-right:0; }
+  .step .n { font-family:Fraunces, serif; font-size:30px; color:var(--acc); line-height:1; }
+  .step h3 { font-size:15px; margin:16px 0 8px; font-weight:600; }
+  .step p { font-size:13px; color:var(--mut); margin:0 0 14px; }
+  .step .who { font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); }
+  .step .cmd { display:inline-block; margin-top:6px; font:12px/1 ui-monospace, Menlo, monospace; color:var(--ink); background:var(--s2); border:1px solid var(--line); border-radius:6px; padding:5px 7px; }
+  .bar { height:3px; background:linear-gradient(90deg, var(--acc), rgba(233,162,59,.15)); }
+  @media (max-width: 980px) { .cjm { grid-template-columns:repeat(2,1fr); } .step { border-bottom:1px solid var(--line); } }
+
+  /* filters */
+  .toolbar { position:sticky; top:0; z-index:10; background:rgba(15,13,11,.86); backdrop-filter:blur(14px); border-bottom:1px solid var(--line); }
+  .toolbar .wrap { display:flex; gap:28px; align-items:center; padding-top:14px; padding-bottom:14px; flex-wrap:wrap; }
+  .seg { display:flex; gap:2px; background:var(--s1); border:1px solid var(--line); border-radius:11px; padding:3px; }
+  .seg button { all:unset; cursor:pointer; padding:8px 14px; border-radius:8px; font-size:13px; font-weight:500; color:var(--mut); white-space:nowrap; }
+  .seg button:hover { color:var(--ink); }
+  .seg button.on { background:var(--ink); color:#15120e; }
+  .label { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--dim); margin-right:-16px; }
+  .count { margin-left:auto; color:var(--mut); font-size:13px; }
+
+  /* grid */
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:22px; padding:36px 0 20px; }
+  .card { background:var(--s1); border:1px solid var(--line); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; transition:border-color .2s, transform .2s; }
+  .card:hover { border-color:rgba(245,239,230,.2); transform:translateY(-2px); }
+  .ph { aspect-ratio:16/10; background:var(--s2); overflow:hidden; }
+  .ph img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .5s; }
+  .card:hover .ph img { transform:scale(1.03); }
+  .body { padding:18px 20px 20px; display:flex; flex-direction:column; gap:10px; flex:1; }
+  .top { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
+  .card h3 { font-family:Fraunces, serif; font-weight:500; font-size:21px; margin:0; line-height:1.2; }
+  .score { font-weight:600; font-size:14px; white-space:nowrap; }
+  .score small { color:var(--dim); font-weight:400; }
+  .meta { font-size:13px; color:var(--mut); }
+  .facts { display:flex; gap:0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .fact { flex:1; padding:10px 0; font-size:12px; color:var(--dim); }
+  .fact + .fact { padding-left:14px; border-left:1px solid var(--line); }
+  .fact b { display:block; font-size:14px; color:var(--ink); font-weight:600; margin-top:2px; }
+  .ours { font-size:13px; color:var(--ink); }
+  .ours span { color:var(--acc); font-weight:600; }
+  .rev { font-family:Fraunces, serif; font-style:italic; font-size:14px; color:#d9cfc2; border-left:2px solid var(--acc); padding-left:12px; }
+  .rev i { font-style:normal; font-family:Inter, sans-serif; color:var(--dim); font-size:12px; }
+  .watch { font-size:12px; color:#e0a060; }
+  .links { margin-top:auto; display:flex; gap:18px; font-size:13px; font-weight:500; padding-top:4px; }
+  .links a { text-decoration:none; border-bottom:1px solid rgba(245,239,230,.25); padding-bottom:1px; }
+  .more { display:block; margin:16px auto 80px; padding:14px 28px; border-radius:12px; border:1px solid var(--line); background:var(--s1); color:var(--ink); font:600 14px Inter, sans-serif; cursor:pointer; }
+  .more:hover { border-color:rgba(245,239,230,.3); }
+  .empty { color:var(--mut); padding:40px 0; }
+  footer { color:var(--dim); font-size:12px; padding:0 0 40px; }
 </style>
 </head>
 <body>
-<header class="hero"><div class="hero-in">
-  <div class="logo"><span class="sun" id="sun"><b></b></span>Собрались</div>
-  <p class="lead">Где встретиться в Москве: кофейни, рестораны и бары с фото, средним чеком и оценками наших пользователей. После каждой встречи бот спрашивает, как прошло, — так рейтинг становится точнее.</p>
+<header class="hero"><div class="wrap">
+  <div class="brand"><img src="avatar.jpg" alt="">Собрались</div>
+  <div class="eyebrow">Места для встреч · Москва</div>
+  <h1 class="serif">Где встретиться,<br>чтобы всем было удобно</h1>
+  <p class="lead">Кофейни, рестораны и бары рядом с центром вашей встречи — с фото, средним чеком и оценками тех, кто уже собирался там через бота.</p>
+  <div class="cta">
+    <a class="btn pri" href="https://t.me/sobralis_meet_bot" target="_blank" rel="noopener">Открыть бота в Telegram</a>
+    <a class="btn" href="#how">Как это работает</a>
+  </div>
   <div class="near" id="near" hidden></div>
 </div></header>
-<main>
-  <div class="bar">
-    <div class="filters" id="kinds"></div>
-    <div class="filters" id="prices"></div>
+
+<section id="how"><div class="wrap">
+  <div class="sec-h">
+    <div><div class="eyebrow">Путь компании</div><h2 class="serif">От «надо бы собраться» до встречи — шесть шагов</h2></div>
+    <p>Бот молчит, пока вы обсуждаете. На каждом шаге в сводке видно, что уже готово и что сделать дальше.</p>
   </div>
+  <div class="cjm">
+    <div class="step"><div class="n">01</div><h3>Запуск</h3><p>Организатор пишет команду — в чате появляется опрос «Кто идёт?».</p><div class="who">Организатор</div><span class="cmd">/plan Название</span></div>
+    <div class="step"><div class="n">02</div><h3>Обсуждение</h3><p>Все пишут как обычно: когда могут и с какого метро удобно. Бот запоминает молча.</p><div class="who">Участники</div></div>
+    <div class="step"><div class="n">03</div><h3>Сводка</h3><p>Одно сообщение: чек-лист, лучшее время, середина между станциями, места рядом.</p><div class="who">Любой участник</div><span class="cmd">/collect</span></div>
+    <div class="step"><div class="n">04</div><h3>Голосование</h3><p>Каждый голосует за время и место. Когда проголосовали все — встреча назначена.</p><div class="who">Все участники</div></div>
+    <div class="step"><div class="n">05</div><h3>Встреча</h3><p>Карточка закреплена в чате, напоминание приходит в день встречи. Планы поменялись — «Изменить».</p><div class="who">Бот</div></div>
+    <div class="step"><div class="n">06</div><h3>Отзыв</h3><p>Наутро — оценка места и атмосферы. Из отзывов складывается рейтинг на этой странице.</p><div class="who">Участники</div></div>
+  </div>
+</div></section>
+
+<div class="toolbar"><div class="wrap">
+  <span class="label">Тип</span><div class="seg" id="kinds"></div>
+  <span class="label">Бюджет</span><div class="seg" id="prices"></div>
   <div class="count" id="count"></div>
+</div></div>
+
+<main class="wrap">
   <div class="grid" id="grid"><div class="empty">Загружаю…</div></div>
   <button class="more" id="more" hidden>Показать ещё</button>
+  <footer>Данные о местах — Яндекс Карты и городские подборки 2026 года; оценки «Собрались» — отзывы участников встреч после встречи.</footer>
 </main>
 <script>
   const API = "https://pxcfbrapcresnbbvltqr.supabase.co/functions/v1/sobralis/venues";
-  const KINDS = { top: "⭐ Топ наших пользователей", coffee: "☕ Кофейни и кафе", restaurant: "🍽 Рестораны", bar: "🍸 Бары" };
-  const PRICES = { "1": "💸 Недорого · до 1000 ₽", "2": "💰 Средне · 1000–2500 ₽", "3": "💎 Дорого · от 2500 ₽" };
+  const KINDS = { "": "Все", top: "Выбор пользователей", coffee: "Кофейни", restaurant: "Рестораны", bar: "Бары" };
+  const PRICES = { "": "Любой", "1": "до 1 000 ₽", "2": "1 000–2 500 ₽", "3": "от 2 500 ₽" };
   const q = new URLSearchParams(location.search);
   const mid = q.get("lat") && q.get("lng") ? { lat: +q.get("lat"), lng: +q.get("lng") } : null;
-  let kind = q.get("kind") || null, price = q.get("price") || null, shown = 24, all = [];
-  const sun = document.getElementById("sun");
-  for (let k = 0; k < 7; k++) { const i = document.createElement("i"); i.style.transform = `translate(-50%,-22px) rotate(${-60 + k * 20}deg)`; sun.appendChild(i); }
-  if (q.get("near")) { const n = document.getElementById("near"); n.hidden = false; n.textContent = `📍 Рядом с центром вашей встречи · м. ${q.get("near")}`; }
+  let kind = q.get("kind") || "", price = q.get("price") || "", shown = 24, all = [];
+  if (q.get("near")) { const n = document.getElementById("near"); n.hidden = false; n.innerHTML = `Подборка вокруг центра вашей встречи — <b>м. ${q.get("near").replace(/[<>&]/g, "")}</b>`; }
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" })[c]);
   const km = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b.lat - a.lat) * r, dn = (b.lng - a.lng) * r;
     const x = Math.sin(dl/2)**2 + Math.cos(a.lat*r) * Math.cos(b.lat*r) * Math.sin(dn/2)**2; return 2 * R * Math.asin(Math.sqrt(x)); };
   const plural = (n, a, b, c) => n % 10 === 1 && n % 100 !== 11 ? a : [2,3,4].includes(n % 10) && ![12,13,14].includes(n % 100) ? b : c;
-  function chips(id, map, cur, set, allLabel) {
-    document.getElementById(id).innerHTML = [["", allLabel], ...Object.entries(map)].map(([k, t]) => `<button class="chip ${String(cur ?? "") === k ? "on" : ""}" data-k="${k}">${t}</button>`).join("");
-    document.querySelectorAll(`#${id} .chip`).forEach((b) => b.onclick = () => { set(b.dataset.k || null); shown = 24; render(); });
+  const num = (x) => String(Math.round(x * 10) / 10).replace(".", ",");
+  function seg(id, map, cur, set) {
+    const el = document.getElementById(id);
+    el.innerHTML = Object.entries(map).map(([k, t]) => `<button class="${cur === k ? "on" : ""}" data-k="${k}">${t}</button>`).join("");
+    el.querySelectorAll("button").forEach((b) => b.onclick = () => { set(b.dataset.k); shown = 24; render(); });
   }
   function render() {
     let list = all.filter((v) => (!kind || (kind === "top" ? v.rating_n > 0 : v.kind === kind)) && (!price || String(v.price_level) === price));
     if (kind === "top") list.sort((a, b) => b.rating - a.rating || b.rating_n - a.rating_n);
     else if (mid) list.sort((a, b) => (a._km ?? 99) - (b._km ?? 99));
-    else list.sort((a, b) => (b.rating_n - a.rating_n) || ((b.ya_rating ?? 0) - (a.ya_rating ?? 0)));
-    document.getElementById("count").textContent = `${list.length} ${plural(list.length, "место", "места", "мест")}${mid ? " · ближе к центру встречи — выше" : ""}`;
+    else list.sort((a, b) => (b.rating_n - a.rating_n) || ((b.ya_rating ?? 0) * Math.log10(10 + (b.ya_reviews ?? 0)) - (a.ya_rating ?? 0) * Math.log10(10 + (a.ya_reviews ?? 0))));
+    document.getElementById("count").textContent = `${list.length.toLocaleString("ru")} ${plural(list.length, "место", "места", "мест")}${mid ? " · ближе к центру — выше" : ""}`;
     document.getElementById("grid").innerHTML = list.length ? list.slice(0, shown).map((v) => {
       const maps = v.maps_url || "https://yandex.ru/maps/?text=" + encodeURIComponent(`${v.name} ${v.address ?? ""} Москва`);
-      return `<article class="card"><div class="ph">${v.photo_url ? `<img src="${esc(v.photo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
-        ${v.category ? `<span class="badge">${esc(v.category)}</span>` : ""}${v.rating_n ? `<span class="badge r">⭐ ${String(v.rating).replace(".", ",")} · ${v.rating_n}</span>` : ""}</div>
-        <div class="body"><h2>${esc(v.name)}</h2>
-        <div class="meta">м. ${esc(v.metro)}${v.address ? ` · ${esc(v.address)}` : ""}${v._km != null ? ` · ${v._km.toFixed(1).replace(".", ",")} км` : ""}</div>
-        ${v.avg_check ? `<div class="price">Средний чек ${esc(v.avg_check)}</div>` : ""}
-        ${v.ya_rating ? `<div class="meta">Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` · ${v.ya_reviews} отзывов` : ""}</div>` : ""}
-        ${v.moderation === "watch" ? `<div class="watch">⚠️ На проверке: были жалобы пользователей</div>` : ""}
-        <div>${esc(v.description)}</div>
-        ${(v.reviews || []).map((r) => `<div class="rev">«${esc(r.text)}» <i>— ${esc(r.name)}</i></div>`).join("")}
-        <div class="links"><a href="${maps}" target="_blank" rel="noopener">Маршрут</a>${v.origin !== "yandex" ? `<a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}</a>` : ""}</div></div></article>`;
+      const rev = (v.reviews || [])[0];
+      return `<article class="card"><div class="ph">${v.photo_url ? `<img src="${esc(v.photo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}</div>
+        <div class="body">
+          <div class="top"><h3>${esc(v.name)}</h3>${v.ya_rating ? `<div class="score">${num(v.ya_rating)} <small>/ 5</small></div>` : ""}</div>
+          <div class="meta">${esc(v.category ? v.category[0].toUpperCase() + v.category.slice(1) : "")}${v.category ? " · " : ""}м. ${esc(v.metro)}</div>
+          <div class="facts">
+            <div class="fact">Средний чек<b>${v.avg_check ? esc(v.avg_check) : "—"}</b></div>
+            <div class="fact">${v._km != null ? "До центра встречи" : "Отзывов на Картах"}<b>${v._km != null ? num(v._km) + " км" : (v.ya_reviews ? v.ya_reviews.toLocaleString("ru") : "—")}</b></div>
+          </div>
+          ${v.rating_n ? `<div class="ours">Оценка участников «Собрались»: <span>${num(v.rating)} из 5</span> · ${v.rating_n} ${plural(v.rating_n, "оценка", "оценки", "оценок")}</div>` : ""}
+          ${rev ? `<div class="rev">«${esc(rev.text)}» <i>— ${esc(rev.name)}</i></div>` : ""}
+          ${v.moderation === "watch" ? `<div class="watch">На проверке: были жалобы участников</div>` : ""}
+          <div class="links"><a href="${maps}" target="_blank" rel="noopener">Маршрут и меню</a>${v.origin !== "yandex" ? `<a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}</a>` : ""}</div>
+        </div></article>`;
     }).join("") : `<div class="empty">${kind === "top" ? "Оценок пока нет — рейтинг соберётся из отзывов после первых встреч." : "Ничего не нашлось — попробуйте другой фильтр."}</div>`;
-    const more = document.getElementById("more"); more.hidden = list.length <= shown; more.textContent = `Показать ещё · осталось ${list.length - shown}`;
-    chips("kinds", KINDS, kind, (k) => kind = k, "Все места");
-    chips("prices", PRICES, price, (k) => price = k, "Любой бюджет");
+    const more = document.getElementById("more"); more.hidden = list.length <= shown; more.textContent = `Показать ещё · ${Math.min(24, list.length - shown)} из ${list.length - shown}`;
+    seg("kinds", KINDS, kind, (k) => kind = k);
+    seg("prices", PRICES, price, (k) => price = k);
   }
   document.getElementById("more").onclick = () => { shown += 24; render(); };
   fetch(API).then((r) => r.json()).then((rows) => {
