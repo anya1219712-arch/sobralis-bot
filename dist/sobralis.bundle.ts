@@ -460,6 +460,24 @@ var PREMIUM_EMOJI = {
   "\u26A0\uFE0F": "5837189841816656129"
 };
 var EMOJI_RE = new RegExp(Object.keys(PREMIUM_EMOJI).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+var BUTTON_ICONS = {
+  "\u{1F4CD}": "5908815967734995549",
+  "\u{1F3AF}": "5821223923664033664",
+  "\u2B50": "5821223923664033664",
+  "\u{1F91D}": "5821054933880805271",
+  "\u2705": "5823716593833613465",
+  "\u{1F504}": "5836718907242584157",
+  "\u{1F501}": "5836718907242584157",
+  "\u{1F514}": "5836672482941080791",
+  "\u{1F44D}": "5820910678814235213",
+  "\u2795": "5821042263727281841",
+  "\u{1F50E}": "5821216489075644810",
+  "\u{1F4CB}": "5906878465038096232",
+  "\u270F\uFE0F": "5821048615983912642",
+  "\u{1F5D3}": "5906800373942719982",
+  "\u{1F4AC}": "5820975760453671604",
+  "\u2728": "5909151456220419904"
+};
 function premiumize(html) {
   return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
 }
@@ -492,9 +510,9 @@ var Bot = class {
     const base = { chat_id: chatId, parse_mode: "HTML", ...extra.link_preview_options ? {} : { disable_web_page_preview: true }, ...extra };
     if (this.premium && this.env.premiumEmoji !== false) {
       try {
-        return await this.tg("sendMessage", { ...base, text: premiumize(text) });
+        return await this.tg("sendMessage", { ...this.iconize(base), text: premiumize(text) });
       } catch (e) {
-        if (!/emoji|ENTIT|entit/i.test(String(e))) throw e;
+        if (!/emoji|ENTIT|entit|BUTTON|icon/i.test(String(e))) throw e;
         this.premium = false;
       }
     }
@@ -504,13 +522,27 @@ var Bot = class {
     const base = { chat_id: chatId, message_id: messageId, parse_mode: "HTML", ...extra.link_preview_options ? {} : { disable_web_page_preview: true }, ...extra };
     if (this.premium && this.env.premiumEmoji !== false) {
       try {
-        return await this.tg("editMessageText", { ...base, text: premiumize(text) });
+        return await this.tg("editMessageText", { ...this.iconize(base), text: premiumize(text) });
       } catch (e) {
-        if (!/emoji|ENTIT|entit/i.test(String(e))) return null;
+        if (!/emoji|ENTIT|entit|BUTTON|icon/i.test(String(e))) return null;
         this.premium = false;
       }
     }
     return this.tg("editMessageText", { ...base, text }).catch(() => null);
+  }
+  /** Премиум-эмодзи из набора на кнопках: эмодзи в начале подписи становится анимированной иконкой. */
+  // deno-lint-ignore no-explicit-any
+  iconize(o) {
+    if (this.env.buttonIcons === false || !this.premium || !o.reply_markup?.inline_keyboard) return o;
+    const rows = o.reply_markup.inline_keyboard.map((row) => row.map((b) => {
+      const m = String(b.text).match(/^(✓ )?(\S+)\s+([\s\S]+)$/);
+      const id = m && BUTTON_ICONS[m[2]];
+      return id ? { ...b, text: (m[1] ?? "") + m[3], icon_custom_emoji_id: id } : b;
+    }));
+    return { ...o, reply_markup: { ...o.reply_markup, inline_keyboard: rows } };
+  }
+  async setMarkup(chatId, messageId, kb) {
+    return this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, ...this.iconize(kb) }).catch(() => this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, ...kb }).catch(() => null));
   }
   answer(cbId, text, alert = false) {
     return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert }).catch(() => null);
@@ -1219,7 +1251,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.answer(cb.id, place.price ? `${PRICES[place.price]} \xB7 ${PRICE_HINT[place.price]}` : "\u041B\u044E\u0431\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442");
         if (c === "c") return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
-        await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place));
         return this.renderSummary(r.id);
       }
       case "vk": {
@@ -1251,7 +1283,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         if (kind === "pf") place.format = place.format === b ? null : b;
         else place.vibe = place.vibe === b ? null : b;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        await this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, ...this.formatKb(r.id, place) }).catch(() => null);
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place));
         await this.answer(cb.id);
         return this.renderSummary(r.id);
       }
@@ -1815,7 +1847,10 @@ async function handleRequest(req, bot2) {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (path.endsWith("/import") && req.method === "POST") {
     if (key !== bot2.env.webhookSecret) return json({ error: "forbidden" }, 403);
-    const items = JSON.parse(await req.text());
+    let body = await req.text();
+    if (body.startsWith("d=")) body = body.slice(2);
+    if (body.startsWith("%5B")) body = decodeURIComponent(body.replace(/\+/g, " "));
+    const items = JSON.parse(body.trim());
     return json({ ok: true, ...await bot2.importVenues(items) });
   }
   if (path.endsWith("/metrics")) {
