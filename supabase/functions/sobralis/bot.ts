@@ -11,7 +11,7 @@ import {
 } from "./parser.ts";
 import {
   matchStation, midpoint, nearestStation, rankVenues, yandexMapsUrl, sourceDate, fetchMoscowStations,
-  FORMATS, VIBES, type Station, type Venue,
+  FORMATS, VIBES, type Station, type Venue, type Ranked,
   KINDS,
 } from "./places.ts";
 const KIND_ONE: Record<string, string> = { coffee: "кофейня", restaurant: "ресторан", bar: "бар" };
@@ -257,6 +257,12 @@ export class Bot {
       if (cmd[2] && cmd[2].toLowerCase() !== me.username.toLowerCase()) return; // команда другому боту
       return this.onCommand(cmd[1].toLowerCase(), cmd[3].trim(), msg);
     }
+    // ответ на вопрос «Как прошла встреча?» — комментарий к отзыву
+    if (msg.reply_to_message?.from?.id === me.id && text) {
+      const [rr] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+        where m.chat_id = ${chat.id} and r.review_message_id = ${msg.reply_to_message.message_id}`;
+      if (rr) return this.saveComment(rr, from, text, msg.message_id);
+    }
     // «@бот собери», «бот, предложи время»
     const mentioned = text.toLowerCase().includes("@" + me.username.toLowerCase()) ||
       (msg.reply_to_message?.from?.id === me.id);
@@ -282,7 +288,7 @@ export class Bot {
           `<i>Дальше — обычная переписка, я не вмешиваюсь.</i>\n` +
           `📋 <b>/collect</b> — сводка: участники, время, место\n` +
           `<i>или «@${(await this.getMe()).username} собери»</i>\n\n` +
-          `<blockquote expandable><b>Ещё</b>\n/places — подборка мест\n/remind — напоминания\n/status — текущий статус\n/stop — отменить планирование\n` +
+          `<blockquote expandable><b>Ещё</b>\n/places — подборка мест\n/top — топ мест от наших пользователей\n/remind — напоминания\n/status — текущий статус\n/stop — отменить планирование\n` +
           `/testmode — учебный режим, без записи в метрики` +
           (this.env.dashboardUrl ? `\n/metrics — панель метрик` : "") + `</blockquote>`);
       case "plan":
@@ -297,6 +303,15 @@ export class Bot {
       case "collect":
       case "slots":
         return this.collect(chatId, from);
+      case "top": {
+        const top: { name: string; metro: string; place: number; n: number; maps_url: string | null }[] = await this.sql`
+          select v.name, v.metro, vr.place::float as place, vr.n, v.maps_url from venues v join venue_ratings vr on vr.venue_id = v.id
+          where v.is_active and vr.n > 0 order by vr.place desc, vr.n desc limit 10`;
+        if (!top.length) return this.sendTemp(chatId, null, `⭐ <b>Топ наших пользователей</b>\n<i>Пока нет оценок. После каждой встречи я спрашиваю, как прошло, — рейтинг соберётся из ваших отзывов.</i>`);
+        return this.sendTemp(chatId, null, `⭐ <b>Топ мест от наших пользователей</b>\n\n` +
+          top.map((x, i) => `${i + 1}. <b>${esc(x.name)}</b> · м. ${esc(x.metro)} — ${String(x.place).replace(".", ",")} ★ <i>(${x.n})</i>`).join("\n") +
+          (this.env.placesUrl ? `\n\n<a href="${this.env.placesUrl}">Все места с отзывами</a>` : ""));
+      }
       case "places": {
         const r = await this.activeRound(chatId);
         if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
@@ -470,7 +485,7 @@ export class Bot {
     }
     const pts = Object.values(st).map((x) => stations.find((s) => s.name === x.station)).filter(Boolean) as Station[];
     const mid = midpoint(pts);
-    const ranked = rankVenues(venues, stations, mid, place.format ?? undefined, place.vibe ?? undefined);
+    const ranked = await this.withRatings(rankVenues(venues, stations, mid, place.format ?? undefined, place.vibe ?? undefined));
     const mentionedIds = mentioned.filter((x) => x.id).map((x) => x.id!);
     place.stations = st;
     place.mentioned = mentioned;
@@ -613,14 +628,18 @@ export class Bot {
     const { r, m } = await this.roundCtx(roundId);
     const place = r.place ?? {};
     let ids: number[] = place.ranked ?? [];
-    if (place.kind) {
+    if (place.kind === "top") {
+      ids = (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
+        where v.is_active and v.city = 'Москва' and vr.n > 0 order by vr.place desc, vr.n desc limit 12`).map((x: { id: number }) => x.id);
+      if (!ids.length) throw new UserError("Пока нет оценок от пользователей — рейтинг появится после первых встреч.");
+    } else if (place.kind) {
       const all: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва' and kind = ${place.kind}`;
-      const ranked = rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined).map((x) => x.venue.id);
+      const ranked = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined))).map((x) => x.venue.id);
       const first = ids.filter((id) => ranked.includes(id));
       ids = [...first, ...ranked.filter((id) => !first.includes(id))].slice(0, 12);
     } else if (!ids.length) {
       const venues: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'`;
-      ids = rankVenues(venues, await this.stations(), midpoint([]), place.format ?? undefined, place.vibe ?? undefined).map((x) => x.venue.id).slice(0, 12);
+      ids = (await this.withRatings(rankVenues(venues, await this.stations(), midpoint([]), place.format ?? undefined, place.vibe ?? undefined))).map((x) => x.venue.id).slice(0, 12);
       place.ranked = ids;
       await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     }
@@ -630,18 +649,25 @@ export class Bot {
     const by = (place.mentioned ?? []).find((x: { id?: number }) => x.id === v.id)?.by;
     const km = place.km?.[v.id];
     const voters = tally(await this.votes(r.id), "place").get(String(v.id)) ?? [];
+    const [rt] = await this.sql`select * from venue_ratings where venue_id = ${v.id}`;
+    const fresh: { name: string; comment: string; summary: string | null; created_at: Date }[] =
+      await this.sql`select name, comment, summary, created_at from reviews where venue_id = ${v.id} and comment is not null and not is_test order by created_at desc limit 3`;
     const text = `📍 <b>${esc(v.name)}</b>${v.category || v.kind ? ` · <i>${esc(v.category ?? KIND_ONE[v.kind] ?? "")}</i>` : ""}\nм. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` +
       (km != null && place.center ? ` · <i>~${String(km).replace(".", ",")} км от центра встречи</i>` : "") + `\n` +
       (by ? `💬 <i>Предложил(а) в чате: ${esc(by)}</i>\n` : "") +
       (voters.length ? `✅ <b>За это место · ${voters.length}</b> — ${voters.map(esc).join(", ")}\n` : "") +
+      (rt?.n ? `⭐ <b>${String(rt.place).replace(".", ",")}</b> из 5 · ${rt.n} ${plural(rt.n, "оценка", "оценки", "оценок")} наших пользователей${rt.vibe ? ` · атмосфера ${String(rt.vibe).replace(".", ",")}` : ""}\n` : "") +
+      (v.moderation === "watch" ? `⚠️ <i>На проверке: были жалобы от пользователей</i>\n` : "") +
       `<blockquote>${esc(v.description)}</blockquote>\n` +
+      (fresh.length ? `<blockquote expandable><b>Отзывы</b>\n${fresh.map((x) => `«${esc((x.summary || x.comment).slice(0, 160))}» — ${esc(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>\n` : "") +
       `${v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" ")} · ${v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")}\n\n` +
       `<a href="${yandexMapsUrl(v)}">Маршрут</a> · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
       [{ text: `👍 Голосую за это место${voters.length ? ` · ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
       Object.entries({ "": "Все", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `✓ ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
-      ...(this.env.placesUrl ? [[{ text: "Все подборки", url: this.env.placesUrl }]] : []),
+      [{ text: place.kind === "top" ? "✓ ⭐ Топ наших пользователей" : "⭐ Топ наших пользователей", callback_data: `vk:${r.id}:top` },
+       ...(this.env.placesUrl ? [{ text: "Все подборки", url: this.env.placesUrl }] : [])],
     ] }, ...(v.photo_url ? { link_preview_options: { url: v.photo_url, prefer_large_media: true, show_above_text: true } } : {}) };
     if (messageId) return this.edit(m.chat_id, messageId, text, kb);
     const prev = await this.session(`car:${r.id}`);
@@ -668,6 +694,21 @@ export class Bot {
     switch (kind) {
       case "co": await this.answer(cb.id, "Собираю…"); return this.collect(chatId, from);
       case "vc": await this.answer(cb.id); return this.showCarousel(r.id, Number(b), msgId === r.summary_message_id ? null : msgId);
+      case "rv": { // оценка после встречи: rv:<round>:p|a:<1..5>
+        const voted = (await this.votes(r.id)).some((v) => v.user_id === from.id);
+        if (!voted && !ps.some((p) => p.user_id === from.id && p.status !== "no")) return this.answer(cb.id, "Оценивать могут участники встречи", true);
+        const venueId = Number((r.place ?? {}).chosen);
+        if (!venueId) return this.answer(cb.id, "Это уже неактуально", false);
+        const score = Math.max(1, Math.min(5, Number(c)));
+        const col = b === "p" ? "place_score" : "vibe_score";
+        await this.sql`insert into reviews (round_id, venue_id, chat_id, user_id, name, ${this.sql(col)}, is_test, created_at, updated_at)
+          values (${r.id}, ${venueId}, ${m.chat_id}, ${from.id}, ${nameOf(from)}, ${score}, ${r.is_test}, ${this.now()}, ${this.now()})
+          on conflict (round_id, user_id) do update set ${this.sql(col)} = excluded.${this.sql(col)}, name = excluded.name, updated_at = excluded.updated_at`;
+        await this.event("review_score", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { venue: venueId, kind: b, score } });
+        await this.moderate(venueId);
+        await this.edit(chatId, msgId, await this.reviewText(r.id), this.reviewKb(r.id));
+        return this.answer(cb.id, `Спасибо! ${b === "p" ? "Место" : "Атмосфера"}: ${"★".repeat(score)}${"☆".repeat(5 - score)}. Комментарий — ответом на сообщение`);
+      }
       case "vk": {
         const place = r.place ?? {};
         place.kind = b === "all" ? null : b;
@@ -755,6 +796,103 @@ export class Bot {
       }
     }
     return this.answer(cb.id);
+  }
+
+  // ---------- отзывы о местах ----------
+
+  async reviewText(roundId: string) {
+    const { r, m } = await this.roundCtx(roundId);
+    const place = r.place ?? {};
+    const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
+    const rv: { name: string; place_score: number | null; vibe_score: number | null; comment: string | null }[] =
+      await this.sql`select name, place_score, vibe_score, comment from reviews where round_id = ${r.id} order by created_at`;
+    const done = rv.filter((x) => x.place_score);
+    return `🗓 <b>Как прошла встреча «${esc(m.title)}»?</b>\n` +
+      `📍 <b>${esc(place.chosen_name ?? "")}</b>${r.confirmed_slot ? ` · ${slotText(r.created_at, r.confirmed_slot, true)}` : ""}\n\n` +
+      `<i>Оцените место и атмосферу — так мы собираем рейтинг от наших пользователей и точнее рекомендуем места. ` +
+      `Что понравилось или нет — напишите ответом на это сообщение.</i>\n\n` +
+      `Оценили: <b>${done.length} из ${ps.length}</b>${done.length ? ` · ${done.map((x) => esc(x.name)).join(", ")}` : ""}` +
+      (rv.some((x) => x.comment) ? `\n💬 Комментариев: ${rv.filter((x) => x.comment).length}` : "");
+  }
+  reviewKb(roundId: string) {
+    const row = (k: string) => [1, 2, 3, 4, 5].map((n) => ({ text: `${n} ★`, callback_data: `rv:${roundId}:${k}:${n}` }));
+    return { reply_markup: { inline_keyboard: [
+      [{ text: "📍 Место", callback_data: "noop" }], row("p"),
+      [{ text: "✨ Атмосфера", callback_data: "noop" }], row("a"),
+    ] } };
+  }
+  // deno-lint-ignore no-explicit-any
+  async saveComment(r: any, from: any, text: string, messageId: number) {
+    const venueId = Number((r.place ?? {}).chosen);
+    if (!venueId) return;
+    const ps = await this.participants(r.id);
+    const voted = (await this.votes(r.id)).some((v) => v.user_id === from.id);
+    if (!voted && !ps.some((p) => p.user_id === from.id && p.status !== "no")) return;
+    const [prev] = await this.sql`select comment, place_score from reviews where round_id = ${r.id} and user_id = ${from.id}`;
+    const comment = [prev?.comment, text.trim()].filter(Boolean).join("\n").slice(0, 2000);
+    const [v] = await this.sql`select name from venues where id = ${venueId}`;
+    const an = await this.classifyReview(v?.name ?? "", comment, prev?.place_score ?? null);
+    await this.sql`insert into reviews (round_id, venue_id, chat_id, user_id, name, comment, sentiment, issue, tags, summary, via, is_test, created_at, updated_at)
+      values (${r.id}, ${venueId}, ${(await this.roundCtx(r.id)).m.chat_id}, ${from.id}, ${nameOf(from)}, ${comment}, ${an.sentiment}, ${an.issue}, ${an.tags}, ${an.summary}, ${an.via}, ${r.is_test}, ${this.now()}, ${this.now()})
+      on conflict (round_id, user_id) do update set comment = excluded.comment, sentiment = excluded.sentiment, issue = excluded.issue,
+        tags = excluded.tags, summary = excluded.summary, via = excluded.via, updated_at = excluded.updated_at`;
+    await this.event("review_comment", { round: r.id, meeting: r.meeting_id, user: from.id, test: r.is_test, props: { venue: venueId, issue: an.issue, sentiment: an.sentiment, via: an.via } });
+    const { m } = await this.roundCtx(r.id);
+    await this.tg("setMessageReaction", { chat_id: m.chat_id, message_id: messageId, reaction: [{ type: "emoji", emoji: "🙏" }] }).catch(() => null);
+    await this.moderate(venueId);
+    if (r.review_message_id) await this.edit(m.chat_id, r.review_message_id, await this.reviewText(r.id), this.reviewKb(r.id));
+  }
+  /** Разбор комментария: тон, разовый ли это случай или системная проблема места, короткая выжимка. */
+  async classifyReview(venue: string, comment: string, score: number | null) {
+    if (this.env.llm) {
+      try { const x = await llmReview(this.env.llm, venue, comment, score); if (x) return { ...x, via: "llm" }; }
+      catch (e) { console.error("llm review failed", e); }
+    }
+    const t = comment.toLowerCase().replace(/ё/g, "е");
+    const neg = /(не понрав|ужас|плохо|грязн|шумн|тесн|дорог|невкусн|душн|долго|хамил|грубо|не советую|не рекоменд|разочар|холодн)/.test(t) || (score != null && score <= 2);
+    const pos = !neg && /(понрав|отлично|классн|супер|уютн|вкусн|рекоменд|хорош|прекрасн|атмосферн)/.test(t);
+    const oneOff = /(официант|в этот (раз|день)|сегодня|вчера|случайно|не повезло|сломал|забыли|перепутали|отключили|разово|форс-мажор|чп)/.test(t);
+    const systemic = /(всегда|постоянно|в принципе|в целом|шумно|тесно|грязно|дорого|невкусно|душно|не для|не подходит|не рекоменд|не советую)/.test(t);
+    const tags = ["шумно", "тесно", "дорого", "вкусно", "уютно", "обслуживание", "чисто"].filter((k) =>
+      k === "обслуживание" ? /(официант|обслуж|персонал|бариста)/.test(t) : t.includes(k.slice(0, 5)));
+    return {
+      sentiment: neg ? "negative" : pos ? "positive" : "neutral",
+      issue: !neg ? "none" : oneOff && !systemic ? "one_off" : "systemic",
+      tags, summary: comment.replace(/\s+/g, " ").slice(0, 140), via: "text",
+    };
+  }
+  /**
+   * Модерация места по отзывам. Жалоба — оценка 1–2. Разовые случаи (официант, ЧП) в счёт не идут.
+   * Жалобы от 1–2 компаний → «на проверке» (ниже в выдаче). От 3 разных компаний или 5 жалоб от 2+ компаний → место скрыто.
+   */
+  async moderate(venueId: number) {
+    const [rt] = await this.sql`select * from venue_ratings where venue_id = ${venueId}`;
+    const [v] = await this.sql`select id, name, moderation from venues where id = ${venueId}`;
+    if (!v || v.moderation === "hidden") return;
+    const cg = rt?.complaint_groups ?? 0, all = rt?.complaints ?? 0;
+    let next = "ok", note: string | null = null;
+    if (cg >= 3 || (all >= 5 && cg >= 2)) {
+      next = "hidden";
+      const tags: string[] = (await this.sql`select distinct unnest(tags) t from reviews where venue_id = ${venueId} and place_score <= 2 and coalesce(issue, 'systemic') <> 'one_off'`).map((x: { t: string }) => x.t);
+      note = `Скрыто автоматически: системные жалобы от ${cg} ${plural(cg, "компании", "компаний", "компаний")}${tags.length ? ` (${tags.join(", ")})` : ""}`;
+    } else if (cg >= 1) { next = "watch"; note = `На проверке: жалобы от ${cg} ${plural(cg, "компании", "компаний", "компаний")}`; }
+    if (next === v.moderation && next === "ok") return;
+    await this.sql`update venues set moderation = ${next}, moderation_note = ${note}, is_active = ${next !== "hidden"} where id = ${venueId}`;
+    if (next !== v.moderation) await this.event(next === "hidden" ? "venue_hidden" : "venue_moderation", { props: { venue: venueId, name: v.name, to: next, note } });
+  }
+  /** Учитываем оценки наших пользователей: хорошие места выше, места «на проверке» ниже. */
+  async withRatings(ranked: Ranked[]) {
+    if (!ranked.length) return ranked;
+    const rt: { venue_id: number; n: number; place: number }[] = await this.sql`select venue_id, n, place from venue_ratings`;
+    const mod: { id: number; moderation: string }[] = await this.sql`select id, moderation from venues where moderation <> 'ok'`;
+    const by = new Map(rt.map((x) => [x.venue_id, x]));
+    const watch = new Set(mod.filter((x) => x.moderation === "watch").map((x) => x.id));
+    const adj = (x: Ranked) => {
+      const q = by.get(x.venue.id);
+      const bonus = q?.n ? (Number(q.place) - 3) * 1.5 * Math.min(1, q.n / 3) : 0; // до ±3 км «форы», растёт с числом оценок
+      return x.score - bonus + (watch.has(x.venue.id) ? 3 : 0);
+    };
+    return [...ranked].sort((a, b) => adj(a) - adj(b));
   }
 
   // ---------- голосование за время и место ----------
@@ -978,7 +1116,30 @@ export class Bot {
       done.dayReminders++;
     }
 
-    // 3) повтор каждую неделю: на следующий день после встречи начинаем планирование заново
+    // 3) на следующий день после встречи — «Как прошла встреча?» с оценкой места
+    const past = await this.sql`select * from rounds where status = 'confirmed' and review_asked_at is null and event_at is not null
+      and place->>'chosen' ~ '^[0-9]+$' and event_at < ${now} and event_at > ${new Date(now.getTime() - 4 * 86400000)}`;
+    for (const r of past) {
+      const ev = new Date(r.event_at); const e = msk(ev);
+      const due = r.is_test ? ev.getTime() + 3600000 : Date.UTC(e.y, e.m, e.d) - TZ_OFFSET_MIN * 60000 + 36 * 3600000; // назавтра в 12:00 МСК
+      if (now.getTime() < due) continue;
+      const [claimed] = await this.sql`update rounds set review_asked_at = ${now} where id = ${r.id} and review_asked_at is null returning id`;
+      if (!claimed) continue;
+      const { m } = await this.roundCtx(r.id);
+      const sent = await this.send(m.chat_id, await this.reviewText(r.id), this.reviewKb(r.id)).catch(() => null);
+      if (sent) await this.sql`update rounds set review_message_id = ${sent.message_id} where id = ${r.id}`;
+      await this.event("review_asked", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { venue: Number(r.place.chosen) } });
+      done.reviews = (done.reviews ?? 0) + 1;
+    }
+    // вопрос об отзыве висит двое суток, потом убираем, чтобы не засорять чат
+    const stale = await this.sql`select r.id, r.review_message_id, m.chat_id from rounds r join meetings m on m.id = r.meeting_id
+      where r.review_message_id is not null and r.review_asked_at < ${new Date(now.getTime() - 2 * 86400000)}`;
+    for (const x of stale) {
+      await this.del(x.chat_id, x.review_message_id);
+      await this.sql`update rounds set review_message_id = null where id = ${x.id}`;
+    }
+
+    // 4) повтор каждую неделю: на следующий день после встречи начинаем планирование заново
     const repeat = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
       where m.recurrence = 'weekly' and m.status = 'active' and r.next_round_at is not null and r.next_round_at <= ${now}`;
     for (const r of repeat) {
@@ -1006,6 +1167,38 @@ function fmtDur(min: number) {
   return `${Math.floor(min / 60)},${(min % 60) / 6} ч`.replace(/^0,/, "0,");
 }
 function sameDay(a: Date, b: Date) { const x = msk(a), y = msk(b); return x.y === y.y && x.m === y.m && x.d === y.d; }
+
+function plural(n: number, one: string, few: string, many: string) {
+  const a = n % 10, b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+}
+
+/** Нейросеть разбирает отзыв: тон, разовый ли случай или системная проблема, теги и короткая выжимка. */
+async function llmReview(llm: { apiKey: string; baseUrl?: string; model?: string }, venue: string, comment: string, score: number | null) {
+  const sys = `Ты разбираешь отзыв о месте встречи «${venue}» (оценка места: ${score ?? "не указана"} из 5).
+Определи:
+- sentiment: positive | neutral | negative;
+- issue: none — нет претензий; one_off — разовый случай, не характеризующий место (конкретный официант, ЧП, сломалось, не повезло в этот день); systemic — постоянная особенность места (шумно, тесно, дорого, невкусно, грязно, неудобно для встреч);
+- tags: до 4 коротких тегов по-русски (например «шумно», «уютно», «обслуживание», «дорого»);
+- summary: выжимка отзыва для других пользователей, до 120 символов, нейтрально, без имён.
+Ответ строго JSON: {"sentiment":"…","issue":"…","tags":["…"],"summary":"…"}`;
+  const res = await fetch(`${llm.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta/openai"}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${llm.apiKey}` },
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ model: llm.model ?? "gemini-3.5-flash-lite", temperature: 0, response_format: { type: "json_object" },
+      messages: [{ role: "system", content: sys }, { role: "user", content: comment.slice(0, 2000) }] }),
+  });
+  if (!res.ok) throw new Error(`llm ${res.status}`);
+  const j = await res.json();
+  const o = JSON.parse((j.choices?.[0]?.message?.content ?? "{}").replace(/^```json\s*|```$/g, ""));
+  return {
+    sentiment: ["positive", "neutral", "negative"].includes(o.sentiment) ? o.sentiment : "neutral",
+    issue: ["none", "one_off", "systemic"].includes(o.issue) ? o.issue : "none",
+    tags: Array.isArray(o.tags) ? o.tags.slice(0, 4).map((x: unknown) => String(x).slice(0, 30)) : [],
+    summary: o.summary ? String(o.summary).slice(0, 160) : comment.slice(0, 140),
+  };
+}
 
 // ---------- нейросеть: разбор всей переписки сразу ----------
 
@@ -1068,12 +1261,15 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
 
   if (path.endsWith("/metrics")) {
     const includeTest = url.searchParams.get("test") === "1";
-    const [row] = await bot.sql`select sobralis_metrics(${includeTest}) as m`;
+    const [row] = await bot.sql`select sobralis_metrics_v5(${includeTest}) as m`;
     return json(row.m);
   }
   if (path.endsWith("/venues")) {
-    const rows = await bot.sql`select id, name, address, metro, formats, vibes, description, source_title, source_url, source_date::text as source_date, kind, category, photo_url, maps_url
-      from venues where is_active order by name`;
+    const rows = await bot.sql`select v.id, v.name, v.address, v.metro, v.formats, v.vibes, v.description, v.source_title, v.source_url, v.source_date::text as source_date,
+        v.kind, v.category, v.photo_url, v.maps_url, v.moderation, coalesce(vr.n, 0) as rating_n, vr.place::float as rating, vr.vibe::float as rating_vibe,
+        (select coalesce(json_agg(x), '[]') from (select coalesce(summary, left(comment, 140)) as text, name, created_at::date::text as date from reviews
+          where venue_id = v.id and comment is not null and not is_test order by created_at desc limit 3) x) as reviews
+      from venues v left join venue_ratings vr on vr.venue_id = v.id where v.is_active order by v.name`;
     return json(rows);
   }
   if (path.endsWith("/tick")) {
@@ -1093,6 +1289,7 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
       { command: "remind", description: "Настроить напоминания" },
       { command: "status", description: "Что сейчас планируем" },
       { command: "stop", description: "Отменить планирование" },
+      { command: "top", description: "Топ мест от наших пользователей" },
       { command: "help", description: "Как пользоваться" },
     ];
     await bot.tg("setMyCommands", { commands });
