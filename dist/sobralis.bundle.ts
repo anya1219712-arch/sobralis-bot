@@ -427,6 +427,11 @@ async function log(d, row) {
             ${row.ms ?? null}, ${row.is_test ?? false}, ${d.now()})`;
 }
 var redirect = (to) => new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
+function humanReason(msg) {
+  if (msg.startsWith("\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u043E\u0448\u0438\u0431\u043A\u0430")) return "Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C\xBB \u2014 \u0434\u0443\u0431\u043B\u044F \u043D\u0435 \u0431\u0443\u0434\u0435\u0442.";
+  if (msg.startsWith("\u0432\u0445\u043E\u0434 \u0447\u0435\u0440\u0435\u0437 Google")) return "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u0432\u0445\u043E\u0434 \u0432 Google, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C\xBB.";
+  return "Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C \u0441\u0435\u0439\u0447\u0430\u0441 \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C\xBB \u2014 \u0434\u0443\u0431\u043B\u044F \u043D\u0435 \u0431\u0443\u0434\u0435\u0442.";
+}
 function resultLink(d, q) {
   const u = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) if (v != null && v !== "") u.set(k, v);
@@ -483,7 +488,7 @@ async function gcalCallback(d, url) {
   }
   if (url.searchParams.get("error")) {
     await log(d, { round_id: r.id, step: "auth", status: "error", error: `Google: ${url.searchParams.get("error")}`, is_test: r.is_test });
-    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0445\u043E\u0434 \u0447\u0435\u0440\u0435\u0437 Google \u043E\u0442\u043C\u0435\u043D\u0451\u043D \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E.", retry }));
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0445\u043E\u0434 \u0432 Google \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E. \u041C\u043E\u0436\u043D\u043E \u043F\u043E\u043F\u0440\u043E\u0431\u043E\u0432\u0430\u0442\u044C \u0435\u0449\u0451 \u0440\u0430\u0437.", retry }));
   }
   let subHash = null;
   try {
@@ -553,13 +558,13 @@ async function gcalCallback(d, url) {
       link: ej.htmlLink,
       title: m.title,
       when: `${start.toISOString()}`,
-      place: v ? `${v.name}, \u043C. ${v.metro}` : place.chosen === "none" ? "\u043C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435" : "",
+      place: v ? [v.name, v.metro ? `\u043C. ${v.metro}` : ""].filter(Boolean).join(", ") : place.chosen === "none" ? "\u043C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435" : "",
       id: eventId.slice(0, 11)
     }));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     await log(d, { round_id: r.id, step: "insert", status: "error", error: msg.slice(0, 300), sub_hash: subHash, ms: Date.now() - t0, is_test: r.is_test });
-    return redirect(resultLink(d, { status: "error", reason: msg.slice(0, 200), retry, title: m.title }));
+    return redirect(resultLink(d, { status: "error", reason: humanReason(msg), retry, title: m.title }));
   }
 }
 async function calendarLog(d, includeTest) {
