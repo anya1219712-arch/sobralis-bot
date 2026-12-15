@@ -428,6 +428,9 @@ globalThis.fetch = realFetch;
     /отметьтесь в опросе/.test(alertOf().text) && alertOf().show_alert === true && (await sql`select count(*)::int n from budgets where round_id = ${rb.id} and user_id = ${U.out.id}`)[0].n === 0);
   const sumT = plain(await bot.summaryText(rb.id));
   check("бюджет: в сводке только «учтены», без сумм и имён", /личные бюджеты учтены/.test(sumT) && !/до 1000|до 2500/.test(sumT), sumT.slice(0, 600));
+  await press2(U.ali, `vc:${rb.id}:0:s`);
+  await press2(U.ali, `vc:${rb.id}:0`);
+  check("бюджет: кто пропустил вопрос, тому он больше не задаётся — сразу места", !/комфортен/.test(plain(last().text)) && /📍/.test(last().text ?? ""), last().text?.slice(0, 100));
   // рабочий формат: бюджет задаёт организатор
   await press2(U.ann, `pf:${rb.id}:work`);
   await press2(U.tai, `bo:${rb.id}:3`);
