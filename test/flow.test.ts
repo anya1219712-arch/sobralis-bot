@@ -319,7 +319,7 @@ globalThis.fetch = realFetch;
     if (failNext && method === "POST") { failNext--; return res(503, { error: { message: "Backend Error" } }); }
     const id = decodeURIComponent(u.split("/events")[1]?.replace(/^\//, "") ?? "");
     if (method === "POST") { const b = JSON.parse(o.body); if (store.has(b.id)) return res(409, { error: { message: "duplicate" } });
-      const ev = { ...b, status: "confirmed", htmlLink: `https://calendar.google.com/event?eid=${b.id}` }; store.set(b.id, ev); return res(200, ev); }
+      const ev = { status: "confirmed", ...b, htmlLink: `https://calendar.google.com/event?eid=${b.id}` }; store.set(b.id, ev); return res(200, ev); }
     if (method === "PUT") { const b = JSON.parse(o.body); const ev = { ...b, htmlLink: `https://calendar.google.com/event?eid=${id}` }; store.set(id, ev); return res(200, ev); }
     return store.has(id) ? res(200, store.get(id)) : res(404, { error: { message: "not found" } });
   }) as typeof fetch;
@@ -358,6 +358,25 @@ globalThis.fetch = realFetch;
   const go4 = await get(new URL(err.searchParams.get("retry")!).pathname.replace("/sobralis", "") + new URL(err.searchParams.get("retry")!).search);
   const fixed = new URL(await get(`/gcal/callback?code=c4&state=${encodeURIComponent(new URL(go4).searchParams.get("state")!)}`));
   check("«Повторить» после ошибки создаёт событие", fixed.searchParams.get("status") === "ok" && store.size === 1, fixed.toString());
+  // до назначения: кнопка в сводке, событие «предварительно» на лидирующее время; после назначения — то же событие обновляется
+  store.clear(); await sql`delete from calendar_events where round_id = ${rid}`;
+  const [rc] = await sql`select status, confirmed_at from rounds where id = ${rid}`;
+  await sql`update rounds set status = 'collecting' where id = ${rid}`;
+  check("сводка до назначения: кнопка «📅 В Google Календарь · предварительно»",
+    (await gbot.summaryKb(rid)).reply_markup.inline_keyboard.flat().some((b: any) => /предварительно/.test(b.text) && b.url === `https://fn/sobralis/gcal?r=${rid}&s=${sig}`));
+  const goP = await get(`/gcal?r=${rid}&s=${sig}`);
+  const pre = new URL(await get(`/gcal/callback?code=c5&state=${encodeURIComponent(new URL(goP).searchParams.get("state")!)}`));
+  const evP = [...store.values()][0];
+  check("до назначения: событие создано предварительно на лидирующее время",
+    pre.searchParams.get("status") === "ok" && pre.searchParams.get("pre") === "1" && store.size === 1 &&
+    evP.status === "tentative" && /предварительно/.test(evP.summary) && evP.start.dateTime === "2026-12-10T19:00:00", [pre.toString(), evP]);
+  await sql`update rounds set status = ${rc.status}, confirmed_at = ${new Date(t.getTime() + 60000)} where id = ${rid}`;
+  check("в итоговой карточке просим обновить предварительное событие", /предварительное время/.test(await gbot.calendarLine((await sql`select * from rounds where id = ${rid}`)[0])));
+  const goF = await get(`/gcal?r=${rid}&s=${sig}`);
+  const fin = new URL(await get(`/gcal/callback?code=c6&state=${encodeURIComponent(new URL(goF).searchParams.get("state")!)}`));
+  const evF = [...store.values()][0];
+  check("после назначения: то же событие обновлено, без дубля и без пометки «предварительно»",
+    fin.searchParams.get("status") === "ok" && !fin.searchParams.get("pre") && store.size === 1 && evF.status === "confirmed" && evF.summary === "Обсуждаем дз", [fin.toString(), evF]);
   const log = (await (await handleRequest(new Request("http://x/sobralis/calendar-log?test=1"), gbot)).json()).rows;
   check("журнал: каждая попытка с шагом, статусом, ID события или ошибкой — без личных данных",
     ["inserted", "existing"].every((s) => log.some((x: any) => x.step === s && x.status === "ok" && x.event_id)) &&
