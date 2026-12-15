@@ -20,6 +20,9 @@ const KIND_ONE: Record<string, string> = { coffee: "кофейня", restaurant:
 type Sql = any;
 // deno-lint-ignore no-explicit-any
 type Tg = (method: string, params: Record<string, unknown>) => Promise<any>;
+/** «Бюджет каждого участника» (индивидуальный проект — Анна): что известно о бюджете встречи, без личных сумм. */
+type BudgetInfo = { v2: boolean; work: boolean; any: boolean; org: number | null };
+const BUDGET_LEVELS: Record<string, string> = { "1": "до 1000 ₽", "2": "до 2500 ₽", "3": "от 2500 ₽", "0": "Без разницы" };
 
 export interface Deps {
   sql: Sql;
@@ -318,7 +321,7 @@ export class Bot {
           `📋 <b>/collect</b> — сводка: участники, время, место\n` +
           `<i>или «@${(await this.getMe()).username} собери»</i>\n\n` +
           `<blockquote expandable><b>Ещё</b>\n/places — подборка мест\n/top — топ мест от наших пользователей\n/remind — напоминания\n/status — текущий статус\n/stop — отменить планирование\n` +
-          `/testmode — учебный режим, без записи в метрики` +
+          `/testmode — учебный режим, без записи в метрики` + `\n/budgetmode — в учебном режиме: включить или выключить бюджет каждого участника (сравнение «до / после»)` +
           (this.env.dashboardUrl ? `\n/metrics — панель метрик` : "") + `</blockquote>`);
       case "plan":
       case "new": {
@@ -379,6 +382,14 @@ export class Bot {
         return this.sendTemp(chatId, null, c.is_test
           ? "🧪 <b>Учебный режим включён</b>\n<i>Новые встречи не попадут в метрики, напоминания приходят чаще. /nextweek — запустить следующую неделю.</i>"
           : "Учебный режим выключен.");
+      }
+      case "budgetmode": { // индивидуальный проект: переключение «до / после» для пользовательских проверок
+        const [c0] = await this.sql`select is_test from chats where id = ${chatId}`;
+        if (!c0?.is_test) throw new UserError("Команда доступна в учебном режиме (/testmode).");
+        const [c] = await this.sql`update chats set budget_v2 = not budget_v2 where id = ${chatId} returning budget_v2`;
+        return this.sendTemp(chatId, null, c.budget_v2
+          ? "💰 <b>Бюджет каждого участника — включён</b>\n<i>Новая версия: тихий личный бюджет на дружеских встречах, бюджет организатора на рабочих.</i>"
+          : "💰 <b>Бюджет каждого участника — выключен</b>\n<i>Версия «до»: один общий бюджет на чат, его задаёт любой.</i>");
       }
       case "nextweek": {
         const [c] = await this.sql`select is_test from chats where id = ${chatId}`;
@@ -589,7 +600,7 @@ export class Bot {
     const vs = await this.votes(r.id);
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
     let t = `📋 <b>«${esc(m.title)}» · сводка</b>\n\n`;
-    if (r.status === "collecting") t += this.checklist(ps, slots, place, vs) + "\n\n";
+    if (r.status === "collecting") t += this.checklist(ps, slots, place, vs, await this.budgetInfo(r)) + "\n\n";
     t += `👥 <b>Участники</b>\n${this.peopleLine(ps)}\n`;
     if (an.noData?.length) t += `<i>Нет данных по времени: ${an.noData.map(esc).join(", ")}. Напишите в чат и повторите /collect.</i>\n`;
     if (an.noneWeek?.length) t += `<i>На этой неделе не смогут: ${an.noneWeek.map(esc).join(", ")}.</i>\n`;
@@ -635,7 +646,7 @@ export class Bot {
   }
   /** Чек-лист договорённости и подсказка, что сделать дальше — чтобы не помнить команды. */
   // deno-lint-ignore no-explicit-any
-  checklist(ps: { user_id: number; status: string }[], slots: Slot[], place: any, vs: { user_id: number; kind: string }[]) {
+  checklist(ps: { user_id: number; status: string }[], slots: Slot[], place: any, vs: { user_id: number; kind: string }[], bud?: BudgetInfo) {
     const act = ps.filter((p) => p.status !== "no");
     const st = Object.keys(place.stations ?? {}).length;
     const votedT = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
@@ -646,13 +657,16 @@ export class Bot {
       [slots.length > 0, "Дата и время", slots.length ? `${slots.length} ${plural(slots.length, "вариант", "варианта", "вариантов")}` : "напишите в чат, когда удобно, — например «чт после 19»"],
       [st > 0, "Откуда едут", st ? `${st} из ${act.length}` : "напишите в чат, с какого метро удобно ехать"],
       [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ") : "кнопка «🎯 Формат и бюджет»"],
-      [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
+      bud?.v2 ? (bud.work
+        ? [bud.org != null, "Бюджет", bud.org != null ? `задал организатор: ${bud.org ? PRICE_HINT[bud.org] : "без ограничений"}` : "на рабочей встрече задаёт организатор — «🎯 Формат и бюджет»"]
+        : [bud.any, "Бюджет", bud.any ? "личные бюджеты учтены в подборке, суммы видит только бот" : "каждый может тихо отметить свой — «🎯 Формат и бюджет» → «🤫 Мой бюджет»"])
+      : [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
       [act.length > 0 && both === act.length, "Голосование", `${both} из ${act.length} за время и место`],
     ];
     const next = !act.length ? "отметьтесь в опросе «Кто идёт?»"
       : !slots.length ? "напишите в чат, когда можете, и нажмите «🔄 Обновить»"
       : !st && !(place.mentioned ?? []).length ? "напишите в чат, с какого метро удобно, и нажмите «🔄 Обновить» — подберу места посередине"
-      : !place.format && !place.price ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
+      : !place.format && !(bud?.v2 ? bud.any || bud.org != null : place.price) ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
       : both < act.length ? "проголосуйте за время и место кнопками ниже"
       : "всё готово — назначаю встречу";
     return `<b>Чек-лист</b>\n` + items.map(([ok, name, hint]) => `${ok ? "✅" : "▫️"} <b>${name}</b> — ${ok ? hint : `<i>${hint}</i>`}`).join("\n") +
@@ -706,8 +720,11 @@ export class Bot {
     const { r, m } = await this.roundCtx(roundId);
     const place = r.place ?? {};
     const all = await this.candidates(r.id, place);
+    const rule = await this.priceRule(r.id, place);
     if (!all.length) throw new UserError(place.kind === "top" ? "Пока нет оценок от пользователей — рейтинг появится после первых встреч." :
-      place.price ? "В этом ценовом сегменте рядом ничего не нашлось — попробуйте другой бюджет." : "Подборка мест пока пуста.");
+      rule.cap ? (place.format === "work" ? "Под бюджет мероприятия рядом ничего не нашлось. Организатор может изменить его в «🎯 Формат и бюджет»."
+        : "Под бюджеты участников рядом ничего не нашлось. Если готовы на большее — поменяйте свой бюджет: «🎯 Формат и бюджет» → «🤫 Мой бюджет», это видно только вам.")
+      : place.price ? "В этом ценовом сегменте рядом ничего не нашлось — попробуйте другой бюджет." : "Подборка мест пока пуста.");
     const limit = Math.max(12, place.limit ?? 12);
     const ids = all.slice(0, limit);
     if (!ids.length) throw new UserError("Подборка мест пока пуста.");
@@ -723,7 +740,8 @@ export class Bot {
       (km != null && place.center ? ` · <i>~${String(km).replace(".", ",")} км от центра встречи</i>` : "") + `\n` +
       (by ? `💬 <i>Предложил(а) в чате: ${esc(by)}</i>\n` : "") +
       (voters.length ? `✅ <b>За это место · ${voters.length}</b> — ${voters.map(esc).join(", ")}\n` : "") +
-      (v.avg_check || v.ya_rating ? `${v.avg_check ? `💰 ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " · " : ""}${v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
+      (rule.v2 ? `💰 ${v.avg_check ? `Средний чек ${esc(v.avg_check)} <i>— ориентир по Яндекс Картам</i>` : "<i>Средний чек неизвестен</i>"}${v.ya_rating ? ` · Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
+      (!rule.v2 && (v.avg_check || v.ya_rating) ? `${v.avg_check ? `💰 ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " · " : ""}${v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
       (rt?.n ? `⭐ <b>${String(rt.place).replace(".", ",")}</b> из 5 · ${rt.n} ${plural(rt.n, "оценка", "оценки", "оценок")} наших пользователей${rt.vibe ? ` · атмосфера ${String(rt.vibe).replace(".", ",")}` : ""}\n` : "") +
       (v.moderation === "watch" ? `⚠️ <i>На проверке: были жалобы от пользователей</i>\n` : "") +
       `<blockquote>${esc(v.description)}</blockquote>\n` +
@@ -731,12 +749,13 @@ export class Bot {
       `${[v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" · ")}\n\n` +
       `<a href="${yandexMapsUrl(v)}">Маршрут</a>` + (v.origin === "yandex" ? "" : ` · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
     const more = all.length > ids.length;
-    const fullUrl = this.env.placesUrl ? this.placesLink(place) : null;
+    const fullUrl = this.env.placesUrl ? this.placesLink(place, rule.cap) : null;
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
       [{ text: `👍 Голосую за это место${voters.length ? ` · ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
       Object.entries({ "": "Все", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `✓ ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
-      Object.entries({ "": "Любой бюджет", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `✓ ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
+      rule.v2 ? [{ text: place.format === "work" ? "💼 Бюджет мероприятия" : "🤫 Мой бюджет · видно только мне", callback_data: `bm:${r.id}` }]
+        : Object.entries({ "": "Любой бюджет", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `✓ ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [{ text: place.kind === "top" ? "✓ ⭐ Топ наших пользователей" : "⭐ Топ наших пользователей", callback_data: `vk:${r.id}:top` },
        ...(more ? [{ text: `➕ Ещё ${Math.min(12, all.length - ids.length)}`, callback_data: `vm:${r.id}` }] : [])],
       ...(fullUrl ? [[{ text: `🔎 Изучить подробнее · ${all.length} ${plural(all.length, "место", "места", "мест")}`, url: fullUrl }]] : []),
@@ -780,26 +799,32 @@ export class Bot {
   /** Все подходящие места по порядку: сначала предложенные в чате, дальше ближайшие к центру встречи с учётом оценок. */
   // deno-lint-ignore no-explicit-any
   async candidates(roundId: string, place: any): Promise<number[]> {
+    const { exact, cap } = await this.priceRule(roundId, place);
     if (place.kind === "top") {
       return (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
-        where v.is_active and v.city = 'Москва' and vr.n > 0 and (${place.price ?? null}::int is null or v.price_level = ${place.price ?? null})
+        where v.is_active and v.city = 'Москва' and vr.n > 0 and (${exact}::int is null or v.price_level = ${exact})
+        and (${cap}::int is null or v.price_level is null or v.price_level <= ${cap})
         order by vr.place desc, vr.n desc limit 100`).map((x: { id: number }) => x.id);
     }
     const all: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'
       and (${place.kind ?? null}::text is null or kind = ${place.kind ?? null})
-      and (${place.price ?? null}::int is null or price_level = ${place.price ?? null})`;
-    const ranked = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined)))
-      .filter((x) => !place.mid || x.km <= 8).slice(0, 150).map((x) => x.venue.id);
+      and (${exact}::int is null or price_level = ${exact})
+      and (${cap}::int is null or price_level is null or price_level <= ${cap})`;
+    const ranked0 = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined)))
+      .filter((x) => !place.mid || x.km <= 8).slice(0, 150);
+    // под бюджет: места с известной ценой — первыми, без данных о цене — в конце
+    const ranked = (cap ? [...ranked0.filter((x) => x.venue.price_level != null), ...ranked0.filter((x) => x.venue.price_level == null)] : ranked0).map((x) => x.venue.id);
     const mentioned = ((place.mentioned ?? []) as { id?: number }[]).map((x) => x.id).filter((id): id is number => !!id && ranked.includes(id));
     return [...mentioned, ...ranked.filter((id) => !mentioned.includes(id))];
   }
   // deno-lint-ignore no-explicit-any
-  placesLink(place: any) {
+  placesLink(place: any, cap?: number | null) {
     const q = new URLSearchParams();
     if (place.mid) { q.set("lat", String(place.mid.lat.toFixed(5))); q.set("lng", String(place.mid.lng.toFixed(5))); }
     if (place.center) q.set("near", place.center);
     if (place.kind) q.set("kind", place.kind);
-    if (place.price) q.set("price", String(place.price));
+    if (cap) q.set("maxprice", String(cap));
+    else if (place.price) q.set("price", String(place.price));
     const s = q.toString();
     return `${this.env.placesUrl}${s ? `?${s}` : ""}`;
   }
@@ -820,7 +845,67 @@ export class Bot {
 
     switch (kind) {
       case "co": await this.answer(cb.id, "Собираю…"); return this.collect(chatId, from);
-      case "vc": await this.answer(cb.id); return this.showCarousel(r.id, Number(b), msgId === r.summary_message_id ? null : msgId);
+      case "vc": {
+        // «тихая проверка» бюджета перед первой подборкой мест (версия после доработки)
+        const car = await this.session(`car:${r.id}`);
+        if (Number(b) === 0 && c !== "s" && msgId !== car?.id && r.status === "collecting" && (await this.priceRule(r.id, r.place ?? {})).v2) {
+          const place = r.place ?? {};
+          if (place.format === "work") {
+            if (from.id === this.budgetOwner(r, m) && place.org_budget == null) {
+              await this.answer(cb.id);
+              return this.sendTemp(chatId, r.id, `💼 <b>Рабочая встреча</b>
+Обычно расходы на такие встречи берёт компания. Хотите задать бюджет на мероприятие? Подберу места под него.`,
+                this.kb([Object.entries(PRICES).map(([k]) => [BUDGET_LEVELS[k], `bo:${r.id}:${k}:go`] as [string, string]),
+                  [["Без ограничений", `bo:${r.id}:0:go`], ["Показать места", `vc:${r.id}:0:s`]]]));
+            }
+          } else if (!(await this.sql`select 1 from budgets where round_id = ${r.id} and user_id = ${from.id}`).length) {
+            await this.answer(cb.id);
+            return this.sendTemp(chatId, r.id, this.quietBudgetText(true), this.quietBudgetKb(r.id, true));
+          }
+        }
+        await this.answer(cb.id);
+        return this.showCarousel(r.id, Number(b), msgId === r.summary_message_id ? null : msgId);
+      }
+      case "bm": { // меню бюджета: тихий личный (дружеские, тусовки) или бюджет организатора (рабочие)
+        await this.answer(cb.id);
+        const place = r.place ?? {};
+        if (place.format === "work") return this.sendTemp(chatId, r.id, this.orgBudgetText(r, m), this.formatKb(r.id, place, true));
+        return this.sendTemp(chatId, r.id, this.quietBudgetText(false), this.quietBudgetKb(r.id, false));
+      }
+      case "bq": { // тихий личный бюджет: bq:<round>:0..3[:go]
+        if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?» — тогда учту ваш бюджет", true);
+        const lv = Math.max(0, Math.min(3, Number(b) || 0));
+        await this.sql`insert into budgets (round_id, user_id, level, is_test, updated_at) values (${r.id}, ${from.id}, ${lv}, ${r.is_test}, ${this.now()})
+          on conflict (round_id, user_id) do update set level = excluded.level, updated_at = excluded.updated_at`;
+        // в событиях — только факт ответа, без суммы
+        await this.event("budget_quiet", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { format: (r.place ?? {}).format ?? null } });
+        await this.answer(cb.id, `🤫 Учту при подборе мест: ${BUDGET_LEVELS[lv]}. Это видите только вы — в чате ваш выбор не появится. Изменить можно в любой момент.`, true);
+        if (r.summary_message_id) await this.renderSummary(r.id);
+        if (c === "go") return this.showCarousel(r.id, 0, null);
+        return;
+      }
+      case "bo": { // бюджет рабочей встречи задаёт организатор: bo:<round>:0..3[:go]
+        const place = r.place ?? {};
+        const owner = this.budgetOwner(r, m);
+        if (from.id !== owner) {
+          return this.answer(cb.id, `Бюджет рабочей встречи задаёт организатор${place.budget_owner_name || m.organizer_name ? ` — ${place.budget_owner_name ?? m.organizer_name}` : ""}. Если организатор вы — нажмите «🙋 Организатор — я».`, true);
+        }
+        place.org_budget = Math.max(0, Math.min(3, Number(b) || 0));
+        place.limit = 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.event("budget_org", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { level: place.org_budget } });
+        await this.answer(cb.id, place.org_budget ? `Бюджет мероприятия: ${PRICE_HINT[place.org_budget]} на человека` : "Без ограничений по бюджету");
+        if (c === "go") { await this.del(chatId, msgId); if (r.summary_message_id) await this.renderSummary(r.id); return this.showCarousel(r.id, 0, null); }
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, true));
+        return this.renderSummary(r.id);
+      }
+      case "bw": { // «Организатор — я»
+        if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?»", true);
+        const place = r.place ?? {};
+        place.budget_owner = from.id; place.budget_owner_name = nameOf(from);
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        return this.answer(cb.id, "Готово: бюджет мероприятия теперь задаёте вы", true);
+      }
       case "rv": { // оценка после встречи: rv:<round>:p|a:<1..5>
         const voted = (await this.votes(r.id)).some((v) => v.user_id === from.id);
         if (!voted && !ps.some((p) => p.user_id === from.id && p.status !== "no")) return this.answer(cb.id, "Оценивать могут участники встречи", true);
@@ -852,7 +937,7 @@ export class Bot {
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.answer(cb.id, place.price ? `${PRICES[place.price]} · ${PRICE_HINT[place.price]}` : "Любой бюджет");
         if (c === "c") return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
-        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place));
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
         return this.renderSummary(r.id);
       }
       case "vk": {
@@ -870,8 +955,11 @@ export class Bot {
           `🎯 <b>Формат, атмосфера и бюджет</b>\n` +
           `<i>Отметьте кнопками, что вам ближе — сводка обновится сразу.</i>\n\n` +
           `🚇 <b>Откуда едете?</b> Напишите в чат, с какого метро удобно, например «я с Курской». Затем «🔄 Обновить сводку» — подберу места посередине.\n` +
-          `💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`,
-          this.formatKb(r.id, place));
+          ((await this.priceRule(r.id, place)).v2
+            ? (place.format === "work" ? this.orgBudgetText(r, m).replace(/^💼 <b>[^<]*<\/b>\n/, "💼 <b>Бюджет мероприятия</b> — ")
+              : `🤫 <b>Бюджет — тихо.</b> Нажмите «🤫 Мой бюджет»: выбор видите только вы, в чате он не появится. Подберу места под самый осторожный бюджет компании, не раскрывая, чей он.`)
+            : `💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`),
+          this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
       }
       case "pf": case "pv": {
         if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?»", true);
@@ -879,7 +967,7 @@ export class Bot {
         if (kind === "pf") place.format = place.format === b ? null : b;
         else place.vibe = place.vibe === b ? null : b;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place));
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
         await this.answer(cb.id);
         return this.renderSummary(r.id);
       }
@@ -1131,13 +1219,65 @@ export class Bot {
     await this.tg("pinChatMessage", { chat_id: m.chat_id, message_id: sent.message_id, disable_notification: true }).catch(() => null);
   }
 
-  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null }) {
+  // ---------- бюджет каждого участника (индивидуальный проект — Анна) ----------
+
+  /** Версия с доработкой включена? В учебном чате её можно выключить (/budgetmode), чтобы показать «как было». */
+  // deno-lint-ignore no-explicit-any
+  async priceRule(roundId: string, place: any): Promise<{ v2: boolean; exact: number | null; cap: number | null }> {
+    const [x] = await this.sql`select c.budget_v2 from rounds r join meetings m on m.id = r.meeting_id join chats c on c.id = m.chat_id where r.id = ${roundId}`;
+    if (x && x.budget_v2 === false) return { v2: false, exact: place.price ?? null, cap: null };
+    return { v2: true, exact: null, cap: await this.effectiveBudget(roundId, place) };
+  }
+  /** Верхняя граница цены: рабочая встреча — бюджет организатора; иначе самый осторожный из личных бюджетов. null — без ограничения. */
+  // deno-lint-ignore no-explicit-any
+  async effectiveBudget(roundId: string, place: any): Promise<number | null> {
+    if (place.format === "work") return place.org_budget ? Number(place.org_budget) : null;
+    const [x] = await this.sql`select min(level) filter (where level > 0) as lv from budgets where round_id = ${roundId}`;
+    return x?.lv ? Number(x.lv) : null;
+  }
+  // deno-lint-ignore no-explicit-any
+  async budgetInfo(r: any): Promise<BudgetInfo> {
+    const place = r.place ?? {};
+    const { v2 } = await this.priceRule(r.id, place);
+    const [n] = await this.sql`select count(*)::int as n from budgets where round_id = ${r.id}`;
+    return { v2, work: place.format === "work", any: (n?.n ?? 0) > 0, org: place.org_budget ?? null };
+  }
+  // deno-lint-ignore no-explicit-any
+  budgetOwner(r: any, m: any): number { return Number(r.place?.budget_owner ?? m.organizer_id); }
+  // deno-lint-ignore no-explicit-any
+  orgBudgetText(r: any, m: any) {
+    const place = r.place ?? {};
+    const who = place.budget_owner_name ?? m.organizer_name;
+    return `💼 <b>Рабочая встреча</b>
+Обычно расходы берёт компания, поэтому бюджет на человека задаёт организатор${who ? ` (${esc(who)})` : ""}. ` +
+      `Сейчас: <b>${place.org_budget == null ? "не задан" : place.org_budget ? PRICE_HINT[place.org_budget] : "без ограничений"}</b>.`;
+  }
+  quietBudgetText(beforePlaces: boolean) {
+    return `🤫 <b>${beforePlaces ? "Перед подборкой — какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>
+` +
+      `Выбор видите только вы: в чате он не появится, и никто не узнает, кто сколько выбрал. Подберу места так, чтобы подошли всем.`;
+  }
+  quietBudgetKb(roundId: string, beforePlaces: boolean) {
+    const go = beforePlaces ? ":go" : "";
+    return this.kb([
+      [["до 1000 ₽", `bq:${roundId}:1${go}`], ["до 2500 ₽", `bq:${roundId}:2${go}`]],
+      [["от 2500 ₽", `bq:${roundId}:3${go}`], ["Без разницы", `bq:${roundId}:0${go}`]],
+      ...(beforePlaces ? [[["Показать места без этого", `vc:${roundId}:0:s`]] as [string, string][]] : []),
+    ]);
+  }
+
+  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null; org_budget?: number | null }, v2 = false) {
     const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
+    const budgetRows: [string, string][][] = !v2 ? [Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`] as [string, string])]
+      : place.format === "work"
+        ? [Object.entries(PRICES).map(([k, t]) => [mark(String(place.org_budget ?? "") === k, t), `bo:${roundId}:${k}`] as [string, string]),
+           [[mark(place.org_budget === 0, "Без ограничений"), `bo:${roundId}:0`], ["🙋 Организатор — я", `bw:${roundId}`]]]
+        : [[["🤫 Мой бюджет · видно только мне", `bm:${roundId}`]]];
     return this.kb([
       Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`] as [string, string]),
       Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
       Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
-      Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`] as [string, string]),
+      ...budgetRows,
       [["🔄 Обновить сводку", `co:${roundId}`], ["📍 Смотреть места", `vc:${roundId}:0`]],
     ]);
   }
