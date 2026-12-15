@@ -678,7 +678,7 @@ export class Bot {
       [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ") : "кнопка «🎯 Формат и бюджет»"],
       bud?.v2 ? (bud.work
         ? [bud.org != null, "Бюджет", bud.org != null ? `задал организатор: ${bud.org ? PRICE_HINT[bud.org] : "без ограничений"}` : "на рабочей встрече задаёт организатор — «🎯 Формат и бюджет»"]
-        : [bud.any, "Бюджет", bud.any ? "личные бюджеты учтены в подборке, суммы видит только бот" : "каждый может тихо отметить свой — «🎯 Формат и бюджет» → «🤫 Мой бюджет»"])
+        : [bud.any, "Бюджет", bud.any ? "личные бюджеты учтены в подборке, суммы видит только бот" : "каждый может тихо отметить свой — «🎯 Формат и бюджет» → «🔒 Мой бюджет»"])
       : [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
       [act.length > 0 && both === act.length, "Голосование", `${both} из ${act.length} за время и место`],
     ];
@@ -742,7 +742,7 @@ export class Bot {
     const rule = await this.priceRule(r.id, place);
     if (!all.length) throw new UserError(place.kind === "top" ? "Пока нет оценок от пользователей — рейтинг появится после первых встреч." :
       rule.cap ? (place.format === "work" ? "Под бюджет мероприятия рядом ничего не нашлось. Организатор может изменить его в «🎯 Формат и бюджет»."
-        : "Под бюджеты участников рядом ничего не нашлось. Если готовы на большее — поменяйте свой бюджет: «🎯 Формат и бюджет» → «🤫 Мой бюджет», это видно только вам.")
+        : "Под бюджеты участников рядом ничего не нашлось. Если готовы на большее — поменяйте свой бюджет: «🎯 Формат и бюджет» → «🔒 Мой бюджет», это видно только вам.")
       : place.price ? "В этом ценовом сегменте рядом ничего не нашлось — попробуйте другой бюджет." : "Подборка мест пока пуста.");
     const limit = Math.max(12, place.limit ?? 12);
     const ids = all.slice(0, limit);
@@ -773,7 +773,7 @@ export class Bot {
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
       [{ text: `👍 Голосую за это место${voters.length ? ` · ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
       Object.entries({ "": "Все", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `✓ ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
-      rule.v2 ? [{ text: place.format === "work" ? "💼 Бюджет мероприятия" : "🤫 Мой бюджет · видно только мне", callback_data: `bm:${r.id}` }]
+      rule.v2 ? [{ text: place.format === "work" ? "💼 Бюджет мероприятия" : "🔒 Мой бюджет · видно только мне", callback_data: `bm:${r.id}` }]
         : Object.entries({ "": "Любой бюджет", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `✓ ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [{ text: place.kind === "top" ? "✓ ⭐ Топ наших пользователей" : "⭐ Топ наших пользователей", callback_data: `vk:${r.id}:top` },
        ...(more ? [{ text: `➕ Ещё ${Math.min(12, all.length - ids.length)}`, callback_data: `vm:${r.id}` }] : [])],
@@ -865,6 +865,7 @@ export class Bot {
     switch (kind) {
       case "co": await this.answer(cb.id, "Собираю…"); return this.collect(chatId, from);
       case "vc": {
+        if (c === "s") await this.setSession(`bskip:${r.id}:${from.id}`, { at: this.now().toISOString() }); // пропустил вопрос о бюджете — больше не спрашиваем
         // «тихая проверка» бюджета перед первой подборкой мест (версия после доработки)
         const car = await this.session(`car:${r.id}`);
         if (Number(b) === 0 && c !== "s" && msgId !== car?.id && r.status === "collecting" && (await this.priceRule(r.id, r.place ?? {})).v2) {
@@ -877,7 +878,7 @@ export class Bot {
                 this.kb([Object.entries(PRICES).map(([k]) => [BUDGET_LEVELS[k], `bo:${r.id}:${k}:go`] as [string, string]),
                   [["Без ограничений", `bo:${r.id}:0:go`], ["Показать места", `vc:${r.id}:0:s`]]]));
             }
-          } else if (!(await this.sql`select 1 from budgets where round_id = ${r.id} and user_id = ${from.id}`).length) {
+          } else if (!(await this.sql`select 1 from budgets where round_id = ${r.id} and user_id = ${from.id}`).length && !(await this.session(`bskip:${r.id}:${from.id}`))) {
             await this.answer(cb.id);
             return this.sendTemp(chatId, r.id, this.quietBudgetText(true), this.quietBudgetKb(r.id, true));
           }
@@ -898,7 +899,7 @@ export class Bot {
           on conflict (round_id, user_id) do update set level = excluded.level, updated_at = excluded.updated_at`;
         // в событиях — только факт ответа, без суммы
         await this.event("budget_quiet", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { format: (r.place ?? {}).format ?? null } });
-        await this.answer(cb.id, `🤫 Учту при подборе мест: ${BUDGET_LEVELS[lv]}. Это видите только вы — в чате ваш выбор не появится. Изменить можно в любой момент.`, true);
+        await this.answer(cb.id, `🔒 Учту при подборе мест: ${BUDGET_LEVELS[lv]}. Это видите только вы — в чате ваш выбор не появится. Изменить можно в любой момент.`, true);
         if (r.summary_message_id) await this.renderSummary(r.id);
         if (c === "go") return this.showCarousel(r.id, 0, null);
         return;
@@ -976,7 +977,7 @@ export class Bot {
           `🚇 <b>Откуда едете?</b> Напишите в чат, с какого метро удобно, например «я с Курской». Затем «🔄 Обновить сводку» — подберу места посередине.\n` +
           ((await this.priceRule(r.id, place)).v2
             ? (place.format === "work" ? this.orgBudgetText(r, m).replace(/^💼 <b>[^<]*<\/b>\n/, "💼 <b>Бюджет мероприятия</b> — ")
-              : `🤫 <b>Бюджет — тихо.</b> Нажмите «🤫 Мой бюджет»: выбор видите только вы, в чате он не появится. Подберу места под самый осторожный бюджет компании, не раскрывая, чей он.`)
+              : `🔒 <b>Бюджет — тихо.</b> Нажмите «🔒 Мой бюджет»: выбор видите только вы, в чате он не появится. Подберу места под самый осторожный бюджет компании, не раскрывая, чей он.`)
             : `💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`),
           this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
       }
@@ -1272,7 +1273,7 @@ export class Bot {
       `Сейчас: <b>${place.org_budget == null ? "не задан" : place.org_budget ? PRICE_HINT[place.org_budget] : "без ограничений"}</b>.`;
   }
   quietBudgetText(beforePlaces: boolean) {
-    return `🤫 <b>${beforePlaces ? "Перед подборкой — какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>
+    return `🔒 <b>${beforePlaces ? "Перед подборкой — какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>
 ` +
       `Выбор видите только вы: в чате он не появится, и никто не узнает, кто сколько выбрал. Подберу места так, чтобы подошли всем.`;
   }
@@ -1289,9 +1290,9 @@ export class Bot {
     const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
     const budgetRows: [string, string][][] = !v2 ? [Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`] as [string, string])]
       : place.format === "work"
-        ? [Object.entries(PRICES).map(([k, t]) => [mark(String(place.org_budget ?? "") === k, t), `bo:${roundId}:${k}`] as [string, string]),
+        ? [Object.entries(PRICES).map(([k]) => [mark(String(place.org_budget ?? "") === k, BUDGET_LEVELS[k]), `bo:${roundId}:${k}`] as [string, string]),
            [[mark(place.org_budget === 0, "Без ограничений"), `bo:${roundId}:0`], ["🙋 Организатор — я", `bw:${roundId}`]]]
-        : [[["🤫 Мой бюджет · видно только мне", `bm:${roundId}`]]];
+        : [[["🔒 Мой бюджет · видно только мне", `bm:${roundId}`]]];
     return this.kb([
       Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`] as [string, string]),
       Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
