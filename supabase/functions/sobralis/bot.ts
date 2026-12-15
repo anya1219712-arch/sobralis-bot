@@ -1386,7 +1386,7 @@ export class Bot {
     if (!rows.length) return "";
     const fresh = rows.filter((x) => !x.stale).map((x) => esc(x.name)), stale = rows.filter((x) => x.stale).map((x) => esc(x.name));
     return (fresh.length ? `📅 В Google Календаре у: ${fresh.join(", ")}\n` : "") +
-      (stale.length ? `📅 <i>${stale.join(", ")}: в календаре предварительное время — нажмите «📅 В Google Календарь», событие обновится</i>\n` : "");
+      (stale.length ? `📅 <i>${stale.join(", ")}: событие в календаре устарело (было предварительным или встречу изменили) — нажмите «📅 В Google Календарь», оно обновится, дубля не будет</i>\n` : "");
   }
   /** После добавления в календарь обновляем карточку в чате. */
   async refreshCard(roundId: string) {
