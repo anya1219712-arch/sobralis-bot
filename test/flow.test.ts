@@ -290,12 +290,23 @@ globalThis.fetch = (async (url: any, init: any) => {
   }
   return realFetch(url, init);
 }) as any;
+function msk9(x: Date) { return new Date(x.getTime() + 3 * 3600000).getUTCDate(); }
+const llmMock = globalThis.fetch;
 await llmBot.collect(G.id, U.ann);
 const sl = plain(last().text);
-check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 12 дек, \d\d:\d\d–\d\d:\d\d — могут все/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
+check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 19 дек, \d\d:\d\d–\d\d:\d\d — могут все/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
 globalThis.fetch = (async () => { throw new Error("network"); }) as any;
 await llmBot.collect(G.id, U.ann);
 check("если нейросеть недоступна — работают правила, бот не падает", /сводка/.test(plain(last().text)) && !/с помощью ИИ/.test(plain(last().text)));
+globalThis.fetch = llmMock;
+{ // сводку пересобирают через 9 дней — прошедшие даты не предлагаем
+  const t0 = t; t = new Date(t.getTime() + 9 * 86400000);
+  await llmBot.collect(G.id, U.ann);
+  const later = plain(last().text);
+  const d = later.match(/Сб (\d+) дек/);
+  check("пересборка в другой день: варианты времени только с сегодняшнего дня", !!d && Number(d[1]) >= msk9(t), later.slice(0, 300));
+  t = t0;
+}
 globalThis.fetch = realFetch;
 
 // 11б. Интеграция с Google Calendar (ДЗ 3): кнопка → вход → событие → ссылка; ошибка; повтор без дубля
