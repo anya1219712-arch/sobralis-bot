@@ -3,6 +3,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import postgres from "postgres";
 import { readFileSync, rmSync } from "node:fs";
 import { Bot, handleRequest } from "../supabase/functions/sobralis/bot.ts";
+import { linkSig, b64url } from "../supabase/functions/sobralis/calendar.ts";
 
 const dir = "/tmp/sobralis-pg"; rmSync(dir, { recursive: true, force: true });
 const pg = new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: 54329, persistent: false });
@@ -11,7 +12,7 @@ process.on("uncaughtException", async (e) => { console.error(e); await pg.stop()
 process.on("unhandledRejection", async (e) => { console.error(e); await pg.stop(); process.exit(1); });
 const sql = postgres("postgres://postgres:pw@localhost:54329/postgres", { onnotice: () => {},
   types: { bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) } } });
-for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos", "011_reviews", "012_venues_big"]) {
+for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos", "011_reviews", "012_venues_big", "013_poll_rate_fix", "014_calendar"]) {
   await sql.unsafe(readFileSync(`supabase/migrations/${f}.sql`, "utf8"));
 }
 const STATIONS = [
@@ -151,6 +152,7 @@ check("премиум-эмодзи на кнопках: эмодзи из под
 // 7. Голосование всех участников → встреча назначается, когда проголосовали все
 const GU = { id: 5, first_name: "Гость" };
 await press(GU, `ts:${r1.id}:0`, sumId);
+check("вошедший голосом помечен via = vote и не попадает в «Отметились в опросе»", (await sql`select via from participants where user_id = 5`)[0]?.via === "vote");
 check("кто не отмечался в опросе, может голосовать — становится участником",
   /Голос учтён/.test(last("answerCallbackQuery").text) && (await sql`select status from participants where user_id = 5`)[0]?.status === "going");
 await press(U.tai, `ts:${r1.id}:0`, sumId);
@@ -181,6 +183,14 @@ check("карточка закреплена, сводка и плашка уд�
   out.some((o) => o.method === "deleteMessage" && o.message_id === sumId) && out.some((o) => o.method === "deleteMessage" && o.message_id === r1.pin_message_id));
 check("в карточке есть «Изменить время или место»", card.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.callback_data === `ed:${r1.id}`)));
 
+{ // голос за вариант времени, которого нет в текущей сводке, не засчитывается
+  const before = await bot.voteState(r1.id);
+  await sql`insert into votes (round_id, user_id, name, kind, option) values (${r1.id}, 777, 'Призрак', 'time', '6-1')`;
+  await sql`insert into participants (round_id, user_id, name, status, via) values (${r1.id}, 777, 'Призрак', 'going', 'vote')`;
+  const after = await bot.voteState(r1.id);
+  check("голос за исчезнувший вариант времени не считается «проголосовал»", after.votedTime === before.votedTime && after.active === before.active + 1, [before, after]);
+  await sql`delete from votes where user_id = 777`; await sql`delete from participants where user_id = 777`;
+}
 // 7б. Пересобрать встречу
 await press(U.tai, `ed:${r1.id}`, mid);
 const reo = last("sendMessage");
@@ -288,6 +298,62 @@ await llmBot.collect(G.id, U.ann);
 check("если нейросеть недоступна — работают правила, бот не падает", /сводка/.test(plain(last().text)) && !/с помощью ИИ/.test(plain(last().text)));
 globalThis.fetch = realFetch;
 
+// 11б. Интеграция с Google Calendar (ДЗ 3): кнопка → вход → событие → ссылка; ошибка; повтор без дубля
+{
+  const store = new Map<string, any>(); let failNext = 0; const calls: string[] = [];
+  const gfetch = (async (u: string, o: any = {}) => {
+    const method = o.method ?? "GET"; calls.push(`${method} ${u.replace(/\?.*/, "")}`);
+    const res = (st: number, body: unknown) => new Response(JSON.stringify(body), { status: st });
+    if (u.includes("oauth2.googleapis.com/token")) return res(200, { access_token: "at", id_token: `h.${b64url(JSON.stringify({ sub: "g-123", given_name: "Тестер" }))}.s` });
+    if (failNext && method === "POST") { failNext--; return res(503, { error: { message: "Backend Error" } }); }
+    const id = decodeURIComponent(u.split("/events")[1]?.replace(/^\//, "") ?? "");
+    if (method === "POST") { const b = JSON.parse(o.body); if (store.has(b.id)) return res(409, { error: { message: "duplicate" } });
+      const ev = { ...b, status: "confirmed", htmlLink: `https://calendar.google.com/event?eid=${b.id}` }; store.set(b.id, ev); return res(200, ev); }
+    if (method === "PUT") { const b = JSON.parse(o.body); const ev = { ...b, htmlLink: `https://calendar.google.com/event?eid=${id}` }; store.set(id, ev); return res(200, ev); }
+    return store.has(id) ? res(200, store.get(id)) : res(404, { error: { message: "not found" } });
+  }) as typeof fetch;
+  const gbot = new Bot({ sql, tg, now: () => t, env: { ...env, functionUrl: "https://fn/sobralis",
+    google: { clientId: "cid", clientSecret: "cs", resultUrl: "https://res/calendar.html", fetch: gfetch } } });
+  const get = async (path: string) => { const r = await handleRequest(new Request(`http://x/sobralis${path}`), gbot); return r.headers.get("Location") ?? ""; };
+  const rid = r1.id; const sig = await linkSig("s", rid);
+  check("карточка встречи: кнопка «📅 В Google Календарь» с подписанной ссылкой",
+    gbot.cardKb({ ...(await sql`select * from rounds where id = ${rid}`)[0], place: { gcal_sig: sig } }).reply_markup.inline_keyboard.flat()
+      .some((b: any) => b.url === `https://fn/sobralis/gcal?r=${rid}&s=${sig}`));
+  const bad = await get(`/gcal?r=${rid}&s=0000`);
+  check("ссылка с неверной подписью не ведёт ко входу в Google", bad.startsWith("https://res/calendar.html?status=error"), bad);
+  const go = await get(`/gcal?r=${rid}&s=${await linkSig("s", rid)}`);
+  const state = new URL(go).searchParams.get("state")!;
+  check("шаг 1→2: кнопка ведёт на вход через Google с правом только на события календаря",
+    go.startsWith("https://accounts.google.com/o/oauth2/v2/auth") && /calendar\.events/.test(new URL(go).searchParams.get("scope")!) &&
+    new URL(go).searchParams.get("redirect_uri") === "https://fn/sobralis/gcal/callback", go);
+  const okLoc = await get(`/gcal/callback?code=c1&state=${encodeURIComponent(state)}`);
+  const okU = new URL(okLoc); const ev = [...store.values()][0];
+  check("шаги 3–5: событие создано в календаре — название, время по Москве, место; человек видит ссылку",
+    okU.searchParams.get("status") === "ok" && /calendar\.google\.com\/event/.test(okU.searchParams.get("link")!) && store.size === 1 &&
+    ev.summary === "Обсуждаем дз" && ev.start.timeZone === "Europe/Moscow" && ev.start.dateTime === "2026-12-10T19:00:00" && ev.end.dateTime === "2026-12-10T20:30:00" &&
+    /Surf Coffee/.test(ev.location), [okLoc, ev]);
+  const cardEd = [...out].reverse().find((o) => o.method === "editMessageText" && /В Google Календаре у: Тестер/.test(plain(o.text ?? "")));
+  check("после добавления карточка в чате показывает, у кого встреча в календаре", !!cardEd);
+  const go2 = await get(`/gcal?r=${rid}&s=${await linkSig("s", rid)}`);
+  const again = new URL(await get(`/gcal/callback?code=c2&state=${encodeURIComponent(new URL(go2).searchParams.get("state")!)}`));
+  check("повтор того же действия: дубль не создаётся, возвращается то же событие",
+    again.searchParams.get("status") === "existing" && store.size === 1 && again.searchParams.get("link") === okU.searchParams.get("link") &&
+    (await sql`select count(*)::int n from calendar_events where round_id = ${rid}`)[0].n === 1, again.toString());
+  failNext = 1; store.clear(); await sql`delete from calendar_events`;
+  const go3 = await get(`/gcal?r=${rid}&s=${await linkSig("s", rid)}`);
+  const err = new URL(await get(`/gcal/callback?code=c3&state=${encodeURIComponent(new URL(go3).searchParams.get("state")!)}`));
+  check("ошибка Google: человек видит причину и кнопку «Повторить», событие не создано",
+    err.searchParams.get("status") === "error" && /Backend Error/.test(err.searchParams.get("reason")!) && /\/gcal\?r=/.test(err.searchParams.get("retry")!) && store.size === 0, err.toString());
+  const go4 = await get(new URL(err.searchParams.get("retry")!).pathname.replace("/sobralis", "") + new URL(err.searchParams.get("retry")!).search);
+  const fixed = new URL(await get(`/gcal/callback?code=c4&state=${encodeURIComponent(new URL(go4).searchParams.get("state")!)}`));
+  check("«Повторить» после ошибки создаёт событие", fixed.searchParams.get("status") === "ok" && store.size === 1, fixed.toString());
+  const log = (await (await handleRequest(new Request("http://x/sobralis/calendar-log?test=1"), gbot)).json()).rows;
+  check("журнал: каждая попытка с шагом, статусом, ID события или ошибкой — без личных данных",
+    ["inserted", "existing"].every((s) => log.some((x: any) => x.step === s && x.status === "ok" && x.event_id)) &&
+    log.some((x: any) => x.status === "error" && /Backend Error/.test(x.error)) && log.some((x: any) => x.step === "start" && x.error === "неверная ссылка") &&
+    !JSON.stringify(log).includes("g-123"), log.slice(0, 8));
+}
+
 // 12. /stop, ошибки, HTTP
 await say(U.ann, "/stop");
 check("/stop отменяет планирование и забывает переписку", (await sql`select status from rounds where id = ${r2.id}`)[0].status === "closed" && (await sql`select count(*)::int n from chat_log`)[0].n === 0);
@@ -304,7 +370,7 @@ check("/venues отдаёт подборку для страницы мест", 
 const met = await (await handleRequest(new Request("http://x/sobralis/metrics?test=1"), bot)).json();
 console.log(JSON.stringify(met.metrics.map((x: any) => [x.id, x.value, x.n])));
 check("метрики отзывов: доля встреч с отзывом и средняя оценка", met.metrics.find((x: any) => x.id === "review_rate")?.value === 100 && met.metrics.find((x: any) => x.id === "place_score")?.n >= 2);
-check("метрики v3 считаются из таблиц", met.metrics.find((x: any) => x.id === "poll_rate").value === 88 &&
+check("метрики v3 считаются из таблиц", met.metrics.find((x: any) => x.id === "poll_rate").value === 75 &&
   met.metrics.find((x: any) => x.id === "place_rate").value === 100 && met.metrics.find((x: any) => x.id === "collects_per_meeting").value != null, met.metrics.map((x: any) => [x.id, x.value, x.n]));
 
 console.log(`\n${ok} ок, ${fail} ошибок`);
