@@ -343,7 +343,7 @@ globalThis.fetch = realFetch;
   const go3 = await get(`/gcal?r=${rid}&s=${await linkSig("s", rid)}`);
   const err = new URL(await get(`/gcal/callback?code=c3&state=${encodeURIComponent(new URL(go3).searchParams.get("state")!)}`));
   check("ошибка Google: человек видит причину и кнопку «Повторить», событие не создано",
-    err.searchParams.get("status") === "error" && /Backend Error/.test(err.searchParams.get("reason")!) && /\/gcal\?r=/.test(err.searchParams.get("retry")!) && store.size === 0, err.toString());
+    err.searchParams.get("status") === "error" && /не ответил/.test(err.searchParams.get("reason")!) && !/Backend/.test(err.searchParams.get("reason")!) && /\/gcal\?r=/.test(err.searchParams.get("retry")!) && store.size === 0, err.toString());
   const go4 = await get(new URL(err.searchParams.get("retry")!).pathname.replace("/sobralis", "") + new URL(err.searchParams.get("retry")!).search);
   const fixed = new URL(await get(`/gcal/callback?code=c4&state=${encodeURIComponent(new URL(go4).searchParams.get("state")!)}`));
   check("«Повторить» после ошибки создаёт событие", fixed.searchParams.get("status") === "ok" && store.size === 1, fixed.toString());
