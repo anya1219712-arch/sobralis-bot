@@ -427,6 +427,17 @@ async function log(d, row) {
             ${row.ms ?? null}, ${row.is_test ?? false}, ${d.now()})`;
 }
 var redirect = (to) => new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
+async function leaderSlot(d, r) {
+  const vs = await d.sql`select option from votes where round_id = ${r.id} and kind = 'time'`;
+  const n = (s) => vs.filter((v) => v.option === `${s.dow}-${s.start}`).length;
+  return [...r.proposed_slots].sort((a, b) => n(b) - n(a))[0];
+}
+function slotStart(r, slot) {
+  const ws2 = new Date(new Date(r.place?.window_start ?? r.created_at).getTime() + 180 * 6e4);
+  const dow = ws2.getUTCDay() || 7;
+  const days = (slot.dow - dow + 7) % 7;
+  return new Date(Date.UTC(ws2.getUTCFullYear(), ws2.getUTCMonth(), ws2.getUTCDate() + days) + (slot.start - 180) * 6e4);
+}
 function humanReason(msg) {
   if (msg.startsWith("\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u043E\u0448\u0438\u0431\u043A\u0430")) return "Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C\xBB \u2014 \u0434\u0443\u0431\u043B\u044F \u043D\u0435 \u0431\u0443\u0434\u0435\u0442.";
   if (msg.startsWith("\u0432\u0445\u043E\u0434 \u0447\u0435\u0440\u0435\u0437 Google")) return "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u0432\u0445\u043E\u0434 \u0432 Google, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C\xBB.";
@@ -441,14 +452,14 @@ async function gcalStart(d, url) {
   const roundId = url.searchParams.get("r") ?? "";
   const sig = url.searchParams.get("s") ?? "";
   const fail = url.searchParams.get("fail") === "1";
-  const [r] = /^[0-9a-f-]{36}$/.test(roundId) ? await d.sql`select id, status, is_test from rounds where id = ${roundId}` : [];
+  const [r] = /^[0-9a-f-]{36}$/.test(roundId) ? await d.sql`select id, status, is_test, proposed_slots from rounds where id = ${roundId}` : [];
   if (!r || sig !== await linkSig(d.secret, roundId)) {
     await log(d, { round_id: r?.id ?? null, step: "start", status: "error", error: "\u043D\u0435\u0432\u0435\u0440\u043D\u0430\u044F \u0441\u0441\u044B\u043B\u043A\u0430" });
     return redirect(resultLink(d, { status: "error", reason: "\u0421\u0441\u044B\u043B\u043A\u0430 \u0443\u0441\u0442\u0430\u0440\u0435\u043B\u0430 \u0438\u043B\u0438 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430. \u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0438\u0437 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u0432 Telegram." }));
   }
-  if (r.status !== "confirmed") {
+  if (r.status !== "confirmed" && !(r.status === "collecting" && r.proposed_slots?.length)) {
     await log(d, { round_id: r.id, step: "start", status: "error", error: "\u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430", is_test: r.is_test });
-    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u0435\u0449\u0451 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0438\u043B\u0438 \u0435\u0451 \u043F\u0435\u0440\u0435\u0441\u043E\u0431\u0438\u0440\u0430\u044E\u0442. \u0414\u043E\u0436\u0434\u0438\u0442\u0435\u0441\u044C \u043D\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438." }));
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0430\u0440\u0438\u0430\u043D\u0442\u044B \u0432\u0440\u0435\u043C\u0435\u043D\u0438 \u0435\u0449\u0451 \u043D\u0435 \u0441\u043E\u0431\u0440\u0430\u043D\u044B. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u0432 \u0441\u0432\u043E\u0434\u043A\u0435, \u0438 \u043A\u043D\u043E\u043F\u043A\u0430 \u0437\u0430\u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442." }));
   }
   await log(d, { round_id: r.id, step: "start", status: "ok", is_test: r.is_test });
   const payload = JSON.stringify({ r: roundId, f: fail && r.is_test ? 1 : 0, e: d.now().getTime() + 15 * 6e4 });
@@ -482,9 +493,11 @@ async function gcalCallback(d, url) {
   const retry = `${d.functionUrl}/gcal?r=${st.r}&s=${await linkSig(d.secret, st.r)}`;
   const [r] = await d.sql`select * from rounds where id = ${st.r}`;
   const [m] = r ? await d.sql`select * from meetings where id = ${r.meeting_id}` : [];
-  if (!r || !m || r.status !== "confirmed" || !r.event_at) {
+  const confirmed = r?.status === "confirmed" && !!r.event_at;
+  const tentative = r?.status === "collecting" && (r.proposed_slots?.length ?? 0) > 0;
+  if (!r || !m || !confirmed && !tentative) {
     await log(d, { round_id: st.r, step: "callback", status: "error", error: "\u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430", is_test: r?.is_test });
-    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0438\u043B\u0438 \u0435\u0451 \u043F\u0435\u0440\u0435\u0441\u043E\u0431\u0438\u0440\u0430\u044E\u0442.", retry }));
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0430\u0440\u0438\u0430\u043D\u0442\u044B \u0432\u0440\u0435\u043C\u0435\u043D\u0438 \u0435\u0449\u0451 \u043D\u0435 \u0441\u043E\u0431\u0440\u0430\u043D\u044B. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u0432 \u0441\u0432\u043E\u0434\u043A\u0435.", retry }));
   }
   if (url.searchParams.get("error")) {
     await log(d, { round_id: r.id, step: "auth", status: "error", error: `Google: ${url.searchParams.get("error")}`, is_test: r.is_test });
@@ -510,20 +523,21 @@ async function gcalCallback(d, url) {
     const name = String(idt.given_name ?? idt.name ?? "\u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A").slice(0, 40);
     if (st.f) throw new Error("\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u043E\u0448\u0438\u0431\u043A\u0430: Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B (\u0432\u044B\u0437\u0432\u0430\u043D\u0430 \u043D\u0430\u0440\u043E\u0447\u043D\u043E \u0432 /testmode)");
     const place = r.place ?? {};
-    const slot = r.confirmed_slot;
-    const start = new Date(r.event_at);
+    const slot = confirmed ? r.confirmed_slot : r.picked_slot ?? await leaderSlot(d, r);
+    const start = confirmed ? new Date(r.event_at) : slotStart(r, slot);
     const end = new Date(start.getTime() + Math.max(30, (slot?.end ?? 0) - (slot?.start ?? 0) || m.duration_min || 90) * 6e4);
     const [v] = place.chosen && place.chosen !== "none" ? await d.sql`select name, address, metro from venues where id = ${Number(place.chosen)}` : [];
     const ps = await d.sql`select name from participants where round_id = ${r.id} and status = 'going' order by updated_at`;
     const eventId = await eventIdFor(r.id, subHash);
     const body = {
       id: eventId,
-      summary: m.title,
+      summary: confirmed ? m.title : `${m.title} \xB7 \u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E`,
+      status: confirmed ? "confirmed" : "tentative",
       location: v ? [v.name, v.address, v.metro ? `\u043C. ${v.metro}` : ""].filter(Boolean).join(", ") : void 0,
       description: [
-        "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0432 Telegram-\u0431\u043E\u0442\u0435 \xAB\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C\xBB.",
+        confirmed ? "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0432 Telegram-\u0431\u043E\u0442\u0435 \xAB\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C\xBB." : "\u041F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E: \u044D\u0442\u043E \u0432\u0440\u0435\u043C\u044F \u0441\u0435\u0439\u0447\u0430\u0441 \u043B\u0438\u0434\u0438\u0440\u0443\u0435\u0442 \u0432 \u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0438 \u0432 Telegram-\u0431\u043E\u0442\u0435 \xAB\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C\xBB. \u041A\u043E\u0433\u0434\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u0442, \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C\xBB \u0432 \u0438\u0442\u043E\u0433\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435 \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F, \u0434\u0443\u0431\u043B\u044F \u043D\u0435 \u0431\u0443\u0434\u0435\u0442.",
         ps.length ? `\u0418\u0434\u0443\u0442: ${ps.map((x) => x.name).join(", ")}.` : "",
-        place.chosen_url ? `\u041C\u0430\u0440\u0448\u0440\u0443\u0442: ${place.chosen_url}` : place.chosen === "none" ? "\u041C\u0435\u0441\u0442\u043E \u2014 \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435." : ""
+        place.chosen_url ? `\u041C\u0430\u0440\u0448\u0440\u0443\u0442: ${place.chosen_url}` : place.chosen === "none" ? "\u041C\u0435\u0441\u0442\u043E \u2014 \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435." : confirmed ? "" : "\u041C\u0435\u0441\u0442\u043E \u043F\u043E\u043A\u0430 \u0432\u044B\u0431\u0438\u0440\u0430\u044E\u0442 \u0432 \u0447\u0430\u0442\u0435."
       ].filter(Boolean).join("\n"),
       start: { dateTime: mskLocal(start), timeZone: "Europe/Moscow" },
       end: { dateTime: mskLocal(end), timeZone: "Europe/Moscow" },
@@ -533,16 +547,16 @@ async function gcalCallback(d, url) {
     const auth = { Authorization: `Bearer ${tj.access_token}`, "Content-Type": "application/json" };
     const base = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
     let ev = await f(base, { method: "POST", headers: auth, body: JSON.stringify(body) });
-    let step = "inserted";
+    let step = confirmed ? "inserted" : "tentative";
     if (ev.status === 409) {
       const got = await f(`${base}/${eventId}`, { headers: auth });
       const gj = await got.json();
-      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) && (gj.location ?? "") === (body.location ?? "");
+      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) && gj.summary === body.summary && (gj.location ?? "") === (body.location ?? "");
       if (same) {
         ev = new Response(JSON.stringify(gj), { status: 200 });
         step = "existing";
       } else {
-        ev = await f(`${base}/${eventId}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, status: "confirmed" }) });
+        ev = await f(`${base}/${eventId}`, { method: "PUT", headers: auth, body: JSON.stringify(body) });
         step = got.ok && gj.status !== "cancelled" ? "updated" : "restored";
       }
     }
@@ -559,7 +573,8 @@ async function gcalCallback(d, url) {
       title: m.title,
       when: `${start.toISOString()}`,
       place: v ? [v.name, v.metro ? `\u043C. ${v.metro}` : ""].filter(Boolean).join(", ") : place.chosen === "none" ? "\u043C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435" : "",
-      id: eventId.slice(0, 11)
+      id: eventId.slice(0, 11),
+      pre: confirmed ? void 0 : "1"
     }));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1217,6 +1232,11 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
       t += `
 <i>\u0413\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u043D\u0438\u0436\u0435 \u2014 \u043C\u043E\u0436\u043D\u043E \u0437\u0430 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432. \u041F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438: ${st2.votedBoth} \u0438\u0437 ${st2.active}. \u041D\u0430\u0437\u043D\u0430\u0447\u0443 \u0432\u0441\u0442\u0440\u0435\u0447\u0443, \u043A\u043E\u0433\u0434\u0430 \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u044E\u0442 \u0432\u0441\u0435${st2.canFix ? " \u2014 \u0438\u043B\u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C\xBB" : ""}.</i>
 `;
+      if (this.env.google) {
+        const cal = await this.sql`select name from calendar_events where round_id = ${r.id} order by created_at`;
+        if (cal.length) t += `\u{1F4C5} <i>\u041F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E \u0432 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u0435 \u0443: ${cal.map((x) => esc(x.name)).join(", ")}. \u041F\u043E\u0441\u043B\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0438\u044F \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0432 \u0438\u0442\u043E\u0433\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435 \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F.</i>
+`;
+      }
     }
     if (an.via === "llm") t += `
 <i>\u0421\u043E\u0431\u0440\u0430\u043D\u043E \u0441 \u043F\u043E\u043C\u043E\u0449\u044C\u044E \u0418\u0418 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0434\u0435\u0442\u0430\u043B\u0438.</i>`;
@@ -1261,7 +1281,15 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
     }
     if (r.status === "collecting" && (await this.voteState(r.id)).canFix) rows.push([["\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C", `fx:${r.id}`]]);
     rows.push([["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C", `co:${r.id}`], ["\u{1F514} \u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u044F", `rs:${r.id}`]]);
-    return this.kb(rows);
+    const kb = this.kb(rows);
+    if (this.env.google && this.env.functionUrl && r.status === "collecting" && slots.length) {
+      kb.reply_markup.inline_keyboard.splice(
+        kb.reply_markup.inline_keyboard.length - 1,
+        0,
+        [{ text: "\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C \xB7 \u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E", url: `${this.env.functionUrl}/gcal?r=${r.id}&s=${await linkSig(this.env.webhookSecret, r.id)}` }]
+      );
+    }
+    return kb;
   }
   async renderSummary(roundId) {
     const { r, m } = await this.roundCtx(roundId);
@@ -1839,13 +1867,14 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     if (!rows.length) return "";
     const fresh = rows.filter((x) => !x.stale).map((x) => esc(x.name)), stale = rows.filter((x) => x.stale).map((x) => esc(x.name));
     return (fresh.length ? `\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u0435 \u0443: ${fresh.join(", ")}
-` : "") + (stale.length ? `\u{1F4C5} <i>${stale.join(", ")}: \u0432\u0440\u0435\u043C\u044F \u043F\u043E\u043C\u0435\u043D\u044F\u043B\u043E\u0441\u044C \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C\xBB \u0435\u0449\u0451 \u0440\u0430\u0437, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F</i>
+` : "") + (stale.length ? `\u{1F4C5} <i>${stale.join(", ")}: \u0432 \u043A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u0435 \u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0435 \u0432\u0440\u0435\u043C\u044F \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C\xBB, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F</i>
 ` : "");
   }
   /** После добавления в календарь обновляем карточку в чате. */
   async refreshCard(roundId) {
     const { r, m } = await this.roundCtx(roundId);
     if (r.status === "confirmed" && r.place?.card_id) await this.edit(m.chat_id, r.place.card_id, await this.cardText(r.id), this.cardKb(r));
+    else if (r.status === "collecting") await this.renderSummary(r.id);
   }
   calendarDeps() {
     return {
