@@ -12,7 +12,7 @@ process.on("uncaughtException", async (e) => { console.error(e); await pg.stop()
 process.on("unhandledRejection", async (e) => { console.error(e); await pg.stop(); process.exit(1); });
 const sql = postgres("postgres://postgres:pw@localhost:54329/postgres", { onnotice: () => {},
   types: { bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) } } });
-for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos", "011_reviews", "012_venues_big", "013_poll_rate_fix", "014_calendar"]) {
+for (const f of ["001_schema", "002_metrics", "004_places", "005_venues_seed", "006_tidy", "007_v3_quiet", "008_metrics_v3", "009_votes", "010_venue_photos", "011_reviews", "012_venues_big", "013_poll_rate_fix", "014_calendar", "015_budgets"]) {
   await sql.unsafe(readFileSync(`supabase/migrations/${f}.sql`, "utf8"));
 }
 const STATIONS = [
@@ -49,6 +49,8 @@ const check = (name: string, cond: boolean, extra?: any) => { cond ? ok++ : fail
 await say(U.ann, "/plan Обсуждаем дз");
 const poll = last("sendPoll");
 const [r1] = await sql`select * from rounds`;
+// основной сценарий проверяет бота в версии «до» (общий бюджет на чат); доработка «Бюджет каждого участника» — в разделе 11в
+await sql`update chats set budget_v2 = false where id = ${G.id}`;
 check("/plan присылает опрос «Кто идёт?» (не анонимный) и закрепляет плашку",
   /Кто идёт на «Обсуждаем дз»/.test(poll.question) && poll.is_anonymous === false && poll.options.length === 3 &&
   out.some((o) => o.method === "pinChatMessage") && /отметился/.test(plain(last().text)), { poll, last: last()?.text });
@@ -384,11 +386,107 @@ globalThis.fetch = realFetch;
     !JSON.stringify(log).includes("g-123"), log.slice(0, 8));
 }
 
+// 11в. Индивидуальный проект — Анна: «Бюджет каждого участника»
+{
+  const G2 = { id: -1002, type: "supergroup", title: "Пятница" };
+  const say2 = (u: any, text: string) => bot.handleUpdate({ message: { message_id: ++umid, chat: G2, from: u, text } });
+  const press2 = (u: any, data: string, msg = 1) => bot.handleUpdate({ callback_query: { id: "cb" + Math.random(), from: u, data, message: { message_id: msg, chat: G2 } } });
+  const alertOf = () => [...out].reverse().find((o) => o.method === "answerCallbackQuery");
+  await say2(U.ann, "/budgetmode");
+  check("бюджет: /budgetmode вне учебного режима не работает", /учебном режиме/.test(plain(last().text)));
+  await say2(U.ann, "/testmode"); // учебный чат: в метрики не попадает
+  await say2(U.ann, "/plan Пятничный бар");
+  const [rb] = await sql`select r.* from rounds r join meetings m on m.id = r.meeting_id where m.chat_id = ${G2.id}`;
+  await vote(U.ann, rb.poll_id, [0]); await vote(U.tai, rb.poll_id, [0]);
+  const n0 = out.length;
+  await press2(U.tai, `vc:${rb.id}:0`);
+  const ask = last();
+  check("бюджет: перед первой подборкой мест — тихий вопрос о комфортном бюджете, а не карусель",
+    /какой бюджет на человека вам комфортен/.test(plain(ask.text)) && /видите только вы/.test(plain(ask.text)) &&
+    ask.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bq:${rb.id}:1:go`) && !/TV/.test(plain(ask.text)), ask);
+  await press2(U.tai, `bq:${rb.id}:1:go`);
+  const al = out.slice(n0).filter((o) => o.method === "answerCallbackQuery").pop();
+  check("бюджет: подтверждение видит только нажавший (всплывающее окно), в чат ничего не пишется",
+    al.show_alert === true && /до 1000 ₽/.test(al.text) && /видите только вы/.test(al.text) &&
+    !out.slice(n0).some((o) => /TV/.test(plain(o.text ?? "")) && /(1000|бюджет)/i.test(plain(o.text ?? ""))), out.slice(n0).map((o) => [o.method, o.text?.slice(0, 80)]));
+  const car = last();
+  const capIds = await bot.candidates(rb.id, (await sql`select place from rounds where id = ${rb.id}`)[0].place ?? {});
+  const lv = await sql`select id, price_level from venues where id = any(${capIds}::int[])`;
+  const pl = new Map(lv.map((x: any) => [x.id, x.price_level]));
+  const firstUnknown = capIds.findIndex((id: number) => pl.get(id) == null);
+  check("бюджет: подборка — места не дороже самого осторожного бюджета; без данных о цене — в конце",
+    capIds.length > 0 && capIds.every((id: number) => pl.get(id) == null || pl.get(id) <= 1) &&
+    (firstUnknown < 0 || capIds.slice(firstUnknown).every((id: number) => pl.get(id) == null)) && /📍/.test(car.text ?? ""), { n: capIds.length, car: car?.text?.slice(0, 200) });
+  check("бюджет: в карточке места — средний чек с пометкой «ориентир»", /Средний чек .*ориентир по Яндекс Картам|Средний чек неизвестен/.test(plain(car.text)), car.text);
+  await press2(U.ann, `bq:${rb.id}:2`);
+  await press2(U.tai, `bq:${rb.id}:0`);
+  check("бюджет: разные пределы и смена своего бюджета — учитывается самый осторожный из актуальных, ответы не перезаписывают друг друга",
+    (await bot.effectiveBudget(rb.id, {})) === 2 && (await sql`select count(*)::int n from budgets where round_id = ${rb.id}`)[0].n === 2);
+  await press2(U.tai, `bq:${rb.id}:1`);
+  await press2(U.out, `bq:${rb.id}:3`);
+  check("бюджет: не участник опроса — бюджет не записан, подсказка только ему",
+    /отметьтесь в опросе/.test(alertOf().text) && alertOf().show_alert === true && (await sql`select count(*)::int n from budgets where round_id = ${rb.id} and user_id = ${U.out.id}`)[0].n === 0);
+  const sumT = plain(await bot.summaryText(rb.id));
+  check("бюджет: в сводке только «учтены», без сумм и имён", /личные бюджеты учтены/.test(sumT) && !/до 1000|до 2500/.test(sumT), sumT.slice(0, 600));
+  // рабочий формат: бюджет задаёт организатор
+  await press2(U.ann, `pf:${rb.id}:work`);
+  await press2(U.tai, `bo:${rb.id}:3`);
+  check("бюджет, рабочая встреча: не организатор не может задать бюджет мероприятия",
+    /задаёт организатор/.test(alertOf().text) && (await sql`select place from rounds where id = ${rb.id}`)[0].place.org_budget == null);
+  await press2(U.tai, `vc:${rb.id}:0`);
+  check("бюджет, рабочая встреча: личный вопрос о бюджете не задаётся — сразу места", !/комфортен/.test(plain(last().text)) && /📍/.test(last().text), last().text?.slice(0, 120));
+  await press2(U.ann, `vc:${rb.id}:0`, 777);
+  check("бюджет, рабочая встреча: организатору — вопрос «Хотите задать бюджет на мероприятие?»", /Хотите задать бюджет на мероприятие/.test(plain(last().text)), last().text);
+  await press2(U.ann, `bo:${rb.id}:2:go`);
+  const rw = (await sql`select place from rounds where id = ${rb.id}`)[0];
+  check("бюджет, рабочая встреча: подбор под бюджет организатора, личные бюджеты не влияют",
+    rw.place.org_budget === 2 && (await bot.effectiveBudget(rb.id, rw.place)) === 2 && /задал организатор: 1000–2500/.test(plain(await bot.summaryText(rb.id))));
+  await press2(U.tai, `bw:${rb.id}`);
+  await press2(U.tai, `bo:${rb.id}:0`);
+  check("бюджет: «Организатор — я» передаёт право задавать бюджет; «Без ограничений» снимает фильтр",
+    (await sql`select place from rounds where id = ${rb.id}`)[0].place.org_budget === 0 && (await bot.effectiveBudget(rb.id, (await sql`select place from rounds where id = ${rb.id}`)[0].place)) === null);
+  // нет подходящих мест
+  await press2(U.ann, `pf:${rb.id}:friends`);
+  const saved = await sql`select id, price_level from venues where price_level = 1`;
+  await sql`update venues set price_level = 3 where price_level = 1`;
+  const nullIds = await sql`select id from venues where price_level is null`;
+  await sql`update venues set price_level = 3 where price_level is null`;
+  await press2(U.ann, `vc:${rb.id}:0:s`);
+  check("бюджет: под бюджеты ничего не нашлось — бот объясняет, не раскрывая, чей бюджет", /Под бюджеты участников рядом ничего не нашлось/.test(alertOf().text) && !/TV|Anna/.test(alertOf().text), alertOf());
+  for (const x of saved) await sql`update venues set price_level = 1 where id = ${x.id}`;
+  for (const x of nullIds) await sql`update venues set price_level = null where id = ${x.id}`;
+  // переключатель «до / после»
+  await say2(U.ann, "/budgetmode");
+  const kbOld = bot.formatKb(rb.id, {}, (await bot.priceRule(rb.id, {})).v2).reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
+  check("бюджет: версия «до» для сравнения — общий бюджет кнопками, личные бюджеты не применяются",
+    kbOld.includes(`pq:${rb.id}:1`) && !kbOld.includes(`bm:${rb.id}`) && (await bot.priceRule(rb.id, { price: 2 })).exact === 2 && (await bot.priceRule(rb.id, {})).cap === null);
+  await say2(U.ann, "/budgetmode");
+  check("бюджет: версия «после» включается обратно", (await bot.priceRule(rb.id, {})).v2 === true);
+  await say2(U.ann, "/stop");
+  // учебный чат убираем, чтобы не менять контрольный сценарий метрик (75%)
+  await sql`delete from events where chat_id = ${G2.id}`.catch(() => null);
+  await sql`delete from meetings where chat_id = ${G2.id}`;
+}
+
 // 12. /stop, ошибки, HTTP
 await say(U.ann, "/stop");
 check("/stop отменяет планирование и забывает переписку", (await sql`select status from rounds where id = ${r2.id}`)[0].status === "closed" && (await sql`select count(*)::int n from chat_log`)[0].n === 0);
 await say(U.ann, "/collect");
 check("без планирования /collect подсказывает /plan", /Начать: \/plan/.test(plain(last().text)));
+{ // назначенная встреча впереди: /collect не пишет «активной встречи нет», /status показывает карточку
+  const G3 = { id: -1003, type: "supergroup", title: "Статус" };
+  const say3 = (u: any, text: string) => bot.handleUpdate({ message: { message_id: ++umid, chat: G3, from: u, text } });
+  await say3(U.ann, "/testmode"); await say3(U.ann, "/plan Проверка статуса");
+  const [r3] = await sql`select r.id from rounds r join meetings m on m.id = r.meeting_id where m.chat_id = ${G3.id}`;
+  await sql`update rounds set status = 'confirmed', confirmed_slot = ${sql.json({ dow: 3, start: 1140, end: 1230 })}, confirmed_at = ${t},
+    event_at = ${new Date(t.getTime() + 3 * 86400000)}, place = ${sql.json({ chosen: "none" })} where id = ${r3.id}`;
+  await say3(U.tai, "/collect");
+  check("встреча назначена: /collect напоминает о ней и подсказывает /status, а не «активной встречи нет»",
+    /уже назначена/.test(plain(last().text)) && /\/status/.test(plain(last().text)) && !/Активной встречи нет/.test(plain(last().text)), last().text);
+  await say3(U.tai, "/status");
+  check("/status после назначения показывает карточку встречи с кнопками", /Проверка статуса/.test(plain(last().text)) && !!last().reply_markup, last().text);
+  await sql`delete from meetings where chat_id = ${G3.id}`;
+}
 const bad = new Bot({ sql: Object.assign(() => { throw new Error("db down"); }, {}), tg, now: () => t, env });
 bad.me = { id: 999, username: "sobralis_meet_bot" };
 await bad.handleUpdate({ message: { message_id: 1, chat: G, from: U.ann, text: "/collect" } });
