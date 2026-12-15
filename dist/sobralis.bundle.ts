@@ -595,6 +595,9 @@ function msk(d) {
 function addDays(d, n) {
   return new Date(d.getTime() + n * 864e5);
 }
+function ws(r) {
+  return new Date(r.place?.window_start ?? r.created_at);
+}
 function windowDows(start) {
   const s = msk(start).dow;
   return Array.from({ length: 7 }, (_, i) => (s - 1 + i) % 7 + 1);
@@ -1047,6 +1050,10 @@ ${this.peopleLine(await this.participants(r.id))}
     if (!ps.length) throw new UserError("\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0442\u043C\u0435\u0442\u043E\u043A \u2014 \u0441\u0432\u043E\u0434\u043A\u0443 \u0441\u043E\u0431\u0435\u0440\u0443 \u043F\u043E\u0441\u043B\u0435 \u043D\u0438\u0445.");
     const log2 = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
     await this.sql`update rounds set collects = collects + 1 where id = ${r.id}`;
+    if (!sameDay(this.now(), ws(r)) && ws(r) < this.now()) {
+      r.place = { ...r.place ?? {}, window_start: this.now().toISOString() };
+      await this.sql`update rounds set place = ${this.sql.json(r.place)} where id = ${r.id}`;
+    }
     const an = await this.analyze(r, m, ps, log2);
     for (const p of ps) {
       const parsed = an.people[p.user_id];
@@ -1057,8 +1064,8 @@ ${this.peopleLine(await this.participants(r.id))}
           confirmed = true, user_name = excluded.user_name, updated_at = excluded.updated_at`;
     }
     const people = ps.filter((p) => an.people[p.user_id]).map((p) => ({ userId: p.user_id, name: p.name, parsed: an.people[p.user_id] }));
-    let dows = windowDows(r.created_at);
-    if (msk(this.now()).minutes > 17 * 60 && sameDay(this.now(), r.created_at)) dows = dows.slice(1);
+    let dows = windowDows(ws(r));
+    if (msk(this.now()).minutes > 17 * 60 && sameDay(this.now(), ws(r))) dows = dows.slice(1);
     const slots = people.length ? findSlots(people, m.duration_min, dows, 3).map((s) => ({ ...s, total: ps.length })) : [];
     const place = r.place ?? {};
     const stations = await this.stations();
@@ -1110,7 +1117,7 @@ ${this.peopleLine(await this.participants(r.id))}
   async analyze(r, m, ps, log2) {
     if (this.env.llm && log2.length) {
       try {
-        const res = await llmCollect(this.env.llm, m.title, r.created_at, ps, log2);
+        const res = await llmCollect(this.env.llm, m.title, ws(r), ps, log2);
         if (res) return { ...res, via: "llm" };
       } catch (e) {
         console.error("llm collect failed", e);
@@ -1123,7 +1130,7 @@ ${this.peopleLine(await this.participants(r.id))}
       const used = [];
       for (const l of log2.filter((x) => x.user_id === p.user_id)) {
         if (!strongAvailability(l.text)) continue;
-        const parsed = parseAvailability(l.text, msk(r.created_at).dow, r.created_at);
+        const parsed = parseAvailability(l.text, msk(ws(r)).dow, ws(r));
         if (!parsed) continue;
         acc = acc ? mergeParsed(acc, parsed, isAdditive(l.text)) : parsed;
         used.push(l.text);
@@ -1168,14 +1175,14 @@ ${this.peopleLine(ps)}
     t += `
 \u{1F5D3} <b>\u0412\u0440\u0435\u043C\u044F</b>${r.picked_slot ? "" : ` \xB7 ${fmtDur(m.duration_min)}`}
 `;
-    if (r.picked_slot) t += `\u2705 <b>${slotText(r.created_at, r.picked_slot, true)}</b>
+    if (r.picked_slot) t += `\u2705 <b>${slotText(ws(r), r.picked_slot, true)}</b>
 `;
     else if (!slots.length) t += `<i>\u041F\u043E\u043A\u0430 \u043C\u0430\u043B\u043E \u0434\u0430\u043D\u043D\u044B\u0445. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440, \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \u2014 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
 `;
     else t += slots.map((s, i) => {
       const who = s.who.length === s.total ? "<i>\u043C\u043E\u0433\u0443\u0442 \u0432\u0441\u0435</i>" : `<i>\u043C\u043E\u0433\u0443\u0442 ${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
       const v = vt.get(slotKey(s)) ?? [];
-      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(r.created_at, s)}</b>` : slotText(r.created_at, s)} \u2014 ${who}` + (v.length ? `
+      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)} \u2014 ${who}` + (v.length ? `
       \u2705 <b>${v.length}</b> \xB7 ${v.map(esc).join(", ")}` : "");
     }).join("\n") + "\n";
     t += `
@@ -1540,7 +1547,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const rv = await this.sql`select name, place_score, vibe_score, comment from reviews where round_id = ${r.id} order by created_at`;
     const done = rv.filter((x) => x.place_score);
     return `\u{1F5D3} <b>\u041A\u0430\u043A \u043F\u0440\u043E\u0448\u043B\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0430 \xAB${esc(m.title)}\xBB?</b>
-\u{1F4CD} <b>${esc(place.chosen_name ?? "")}</b>${r.confirmed_slot ? ` \xB7 ${slotText(r.created_at, r.confirmed_slot, true)}` : ""}
+\u{1F4CD} <b>${esc(place.chosen_name ?? "")}</b>${r.confirmed_slot ? ` \xB7 ${slotText(ws(r), r.confirmed_slot, true)}` : ""}
 
 <i>\u041E\u0446\u0435\u043D\u0438\u0442\u0435 \u043C\u0435\u0441\u0442\u043E \u0438 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0443 \u2014 \u0442\u0430\u043A \u043C\u044B \u0441\u043E\u0431\u0438\u0440\u0430\u0435\u043C \u0440\u0435\u0439\u0442\u0438\u043D\u0433 \u043E\u0442 \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439 \u0438 \u0442\u043E\u0447\u043D\u0435\u0435 \u0440\u0435\u043A\u043E\u043C\u0435\u043D\u0434\u0443\u0435\u043C \u043C\u0435\u0441\u0442\u0430. \u0427\u0442\u043E \u043F\u043E\u043D\u0440\u0430\u0432\u0438\u043B\u043E\u0441\u044C \u0438\u043B\u0438 \u043D\u0435\u0442 \u2014 \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u043E\u0442\u0432\u0435\u0442\u043E\u043C \u043D\u0430 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435.</i>
 
@@ -1764,7 +1771,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
   async finalize(roundId, from) {
     const { r, m } = await this.roundCtx(roundId);
     const slot = r.picked_slot;
-    const date = dateForDow(r.created_at, slot.dow);
+    const date = dateForDow(ws(r), slot.dow);
     const x = msk(date);
     const eventAt = new Date(Date.UTC(x.y, x.m, x.d, 0, 0) + (slot.start - TZ_OFFSET_MIN) * 6e4);
     const [upd] = await this.sql`update rounds set status = 'confirmed', confirmed_slot = ${this.sql.json(slot)}, confirmed_at = ${this.now()},
@@ -1798,7 +1805,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const maybe = ps.filter((p) => p.status === "maybe").map((p) => esc(p.name));
     return `\u{1F389} <b>\xAB${esc(m.title)}\xBB \xB7 \u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430</b>
 
-\u{1F5D3} <b>${slotText(r.created_at, slot, true)}</b>
+\u{1F5D3} <b>${slotText(ws(r), slot, true)}</b>
 ` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}
 ` : "") + (going.length ? `\u{1F465} ${going.join(", ")}${maybe.length ? ` <i>+ \u043F\u043E\u0434 \u0432\u043E\u043F\u0440\u043E\u0441\u043E\u043C: ${maybe.join(", ")}</i>` : ""}
 ` : "") + (r.place?.decided ? `<i>${esc(r.place.decided)}</i>
