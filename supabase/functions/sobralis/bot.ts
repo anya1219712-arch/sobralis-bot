@@ -252,6 +252,20 @@ export class Bot {
     }
   }
 
+  /** Ближайшая назначенная встреча чата */
+  async upcoming(chatId: number) {
+    const [r] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+      where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`;
+    return r ?? null;
+  }
+  /** Что ответить, если планирования сейчас нет: напомнить о назначенной встрече, если она есть */
+  async noActive(chatId: number) {
+    const up = await this.upcoming(chatId);
+    if (!up) return "Сейчас ничего не планируется. Начать: /plan Название";
+    const { m } = await this.roundCtx(up.id);
+    return `Встреча «${m.title}» уже назначена: ${slotText(ws(up), up.confirmed_slot, true)}. Карточка — /status. Новое планирование: /plan Название`;
+  }
+
   /** Текущее планирование в чате (если есть) */
   async activeRound(chatId: number) {
     const [r] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
@@ -346,18 +360,23 @@ export class Bot {
       }
       case "places": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
+        if (!r) throw new UserError(await this.noActive(chatId));
         return this.showCarousel(r.id, 0, null);
       }
       case "remind": {
         const r = await this.activeRound(chatId) ?? (await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
           where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`)[0];
-        if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
+        if (!r) throw new UserError(await this.noActive(chatId));
         return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
       }
       case "status": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
+        if (!r) {
+          // встреча уже назначена — показываем её карточку, а не «активной встречи нет»
+          const up = await this.upcoming(chatId);
+          if (up) return this.send(chatId, await this.cardText(up.id), this.cardKb(up));
+          throw new UserError(await this.noActive(chatId));
+        }
         const { m } = await this.roundCtx(r.id);
         const ps = await this.participants(r.id);
         const [{ n }] = await this.sql`select count(*)::int as n from chat_log where round_id = ${r.id}`;
@@ -484,7 +503,7 @@ export class Bot {
   // deno-lint-ignore no-explicit-any
   async collect(chatId: number, from: any) {
     const r = await this.activeRound(chatId);
-    if (!r) throw new UserError("Активной встречи нет. Начать: /plan Название");
+    if (!r) throw new UserError(await this.noActive(chatId));
     const { m } = await this.roundCtx(r.id);
     const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
     if (!ps.length) throw new UserError("В опросе «Кто идёт?» пока нет отметок — сводку соберу после них.");
