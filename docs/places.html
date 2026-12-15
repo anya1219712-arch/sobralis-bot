@@ -133,7 +133,10 @@
   const q = new URLSearchParams(location.search);
   const mid = q.get("lat") && q.get("lng") ? { lat: +q.get("lat"), lng: +q.get("lng") } : null;
   let kind = q.get("kind") || "", price = q.get("price") || "", shown = 24, all = [];
+  // «Бюджет каждого участника»: верхняя граница из бота (самый осторожный из личных бюджетов или бюджет организатора)
+  const maxprice = Number(q.get("maxprice")) || 0;
   if (q.get("near")) { const n = document.getElementById("near"); n.hidden = false; n.innerHTML = `Подборка вокруг центра вашей встречи — <b>м. ${q.get("near").replace(/[<>&]/g, "")}</b>`; }
+  if (q.get("maxprice")) { const n = document.getElementById("near"); n.hidden = false; n.innerHTML = (n.innerHTML ? n.innerHTML + "<br>" : "") + "Подборка учитывает бюджеты участников встречи. Места без данных о цене — в конце."; }
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" })[c]);
   const km = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b.lat - a.lat) * r, dn = (b.lng - a.lng) * r;
     const x = Math.sin(dl/2)**2 + Math.cos(a.lat*r) * Math.cos(b.lat*r) * Math.sin(dn/2)**2; return 2 * R * Math.asin(Math.sqrt(x)); };
@@ -145,7 +148,8 @@
     el.querySelectorAll("button").forEach((b) => b.onclick = () => { set(b.dataset.k); shown = 24; render(); });
   }
   function render() {
-    let list = all.filter((v) => (!kind || (kind === "top" ? v.rating_n > 0 : v.kind === kind)) && (!price || String(v.price_level) === price));
+    let list = all.filter((v) => (!kind || (kind === "top" ? v.rating_n > 0 : v.kind === kind)) && (!price || String(v.price_level) === price) && (!maxprice || v.price_level == null || v.price_level <= maxprice));
+    if (maxprice) list.sort((a, b) => (a.price_level == null) - (b.price_level == null));
     if (kind === "top") list.sort((a, b) => b.rating - a.rating || b.rating_n - a.rating_n);
     else if (mid) list.sort((a, b) => (a._km ?? 99) - (b._km ?? 99));
     else list.sort((a, b) => (b.rating_n - a.rating_n) || ((b.ya_rating ?? 0) * Math.log10(10 + (b.ya_reviews ?? 0)) - (a.ya_rating ?? 0) * Math.log10(10 + (a.ya_reviews ?? 0))));
