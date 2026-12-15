@@ -67,6 +67,9 @@ function msk(d: Date) {
 function addDays(d: Date, n: number) { return new Date(d.getTime() + n * 86400000); }
 function dayLabel(d: Date) { const x = msk(d); return `${x.d} ${MONTHS[x.m]}`; }
 /** Порядок дней недели в окне раунда (начиная с дня старта) */
+/** Начало окна планирования: день создания раунда, а если сводку пересобирают в другой день — этот день (прошедшие даты не предлагаем). */
+// deno-lint-ignore no-explicit-any
+function ws(r: any): Date { return new Date(r.place?.window_start ?? r.created_at); }
 function windowDows(start: Date) { const s = msk(start).dow; return Array.from({ length: 7 }, (_, i) => ((s - 1 + i) % 7) + 1); }
 /** Конкретная дата для дня недели внутри окна раунда */
 function dateForDow(start: Date, dow: number) { const s = msk(start).dow; return addDays(start, (dow - s + 7) % 7); }
@@ -477,6 +480,11 @@ export class Bot {
     const log: { user_id: number; name: string; text: string }[] =
       await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
     await this.sql`update rounds set collects = collects + 1 where id = ${r.id}`;
+    // сводку пересобирают в другой день: окно начинаем с сегодня, чтобы не предлагать прошедшие даты
+    if (!sameDay(this.now(), ws(r)) && ws(r) < this.now()) {
+      r.place = { ...(r.place ?? {}), window_start: this.now().toISOString() };
+      await this.sql`update rounds set place = ${this.sql.json(r.place)} where id = ${r.id}`;
+    }
 
     const an = await this.analyze(r, m, ps, log);
     // ответы участников — в базу (для метрик и сверки)
@@ -490,8 +498,8 @@ export class Bot {
     }
     // время
     const people = ps.filter((p) => an.people[p.user_id]).map((p) => ({ userId: p.user_id, name: p.name, parsed: an.people[p.user_id]! }));
-    let dows = windowDows(r.created_at);
-    if (msk(this.now()).minutes > 17 * 60 && sameDay(this.now(), r.created_at)) dows = dows.slice(1);
+    let dows = windowDows(ws(r));
+    if (msk(this.now()).minutes > 17 * 60 && sameDay(this.now(), ws(r))) dows = dows.slice(1);
     const slots = people.length ? findSlots(people, m.duration_min, dows, 3).map((s) => ({ ...s, total: ps.length })) : [];
     // место
     const place = r.place ?? {};
@@ -541,7 +549,7 @@ export class Bot {
   async analyze(r: any, m: any, ps: { user_id: number; name: string }[], log: { user_id: number; name: string; text: string }[]) {
     if (this.env.llm && log.length) {
       try {
-        const res = await llmCollect(this.env.llm, m.title, r.created_at, ps, log);
+        const res = await llmCollect(this.env.llm, m.title, ws(r), ps, log);
         if (res) return { ...res, via: "llm" };
       } catch (e) { console.error("llm collect failed", e); }
     }
@@ -551,7 +559,7 @@ export class Bot {
       let acc: Parsed | null = null; const used: string[] = [];
       for (const l of log.filter((x) => x.user_id === p.user_id)) {
         if (!strongAvailability(l.text)) continue;
-        const parsed = parseAvailability(l.text, msk(r.created_at).dow, r.created_at);
+        const parsed = parseAvailability(l.text, msk(ws(r)).dow, ws(r));
         if (!parsed) continue;
         acc = acc ? mergeParsed(acc, parsed, isAdditive(l.text)) : parsed;
         used.push(l.text);
@@ -586,12 +594,12 @@ export class Bot {
     if (an.noData?.length) t += `<i>Нет данных по времени: ${an.noData.map(esc).join(", ")}. Напишите в чат и повторите /collect.</i>\n`;
     if (an.noneWeek?.length) t += `<i>На этой неделе не смогут: ${an.noneWeek.map(esc).join(", ")}.</i>\n`;
     t += `\n🗓 <b>Время</b>${r.picked_slot ? "" : ` · ${fmtDur(m.duration_min)}`}\n`;
-    if (r.picked_slot) t += `✅ <b>${slotText(r.created_at, r.picked_slot, true)}</b>\n`;
+    if (r.picked_slot) t += `✅ <b>${slotText(ws(r), r.picked_slot, true)}</b>\n`;
     else if (!slots.length) t += `<i>Пока мало данных. Напишите в чат, когда удобно — например, «чт после 19», — и повторите /collect.</i>\n`;
     else t += slots.map((s, i) => {
       const who = s.who.length === s.total ? "<i>могут все</i>" : `<i>могут ${s.who.length} из ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
       const v = vt.get(slotKey(s)) ?? [];
-      return `${["⭐", "2️⃣", "3️⃣"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(r.created_at, s)}</b>` : slotText(r.created_at, s)} — ${who}` +
+      return `${["⭐", "2️⃣", "3️⃣"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)} — ${who}` +
         (v.length ? `\n      ✅ <b>${v.length}</b> · ${v.map(esc).join(", ")}` : "");
     }).join("\n") + "\n";
     t += `\n📍 <b>Место</b>\n`;
@@ -941,7 +949,7 @@ export class Bot {
       await this.sql`select name, place_score, vibe_score, comment from reviews where round_id = ${r.id} order by created_at`;
     const done = rv.filter((x) => x.place_score);
     return `🗓 <b>Как прошла встреча «${esc(m.title)}»?</b>\n` +
-      `📍 <b>${esc(place.chosen_name ?? "")}</b>${r.confirmed_slot ? ` · ${slotText(r.created_at, r.confirmed_slot, true)}` : ""}\n\n` +
+      `📍 <b>${esc(place.chosen_name ?? "")}</b>${r.confirmed_slot ? ` · ${slotText(ws(r), r.confirmed_slot, true)}` : ""}\n\n` +
       `<i>Оцените место и атмосферу — так мы собираем рейтинг от наших пользователей и точнее рекомендуем места. ` +
       `Что понравилось или нет — напишите ответом на это сообщение.</i>\n\n` +
       `Оценили: <b>${done.length} из ${ps.length}</b>${done.length ? ` · ${done.map((x) => esc(x.name)).join(", ")}` : ""}` +
@@ -1148,7 +1156,7 @@ export class Bot {
   async finalize(roundId: string, from: any) {
     const { r, m } = await this.roundCtx(roundId);
     const slot: Slot = r.picked_slot;
-    const date = dateForDow(r.created_at, slot.dow); const x = msk(date);
+    const date = dateForDow(ws(r), slot.dow); const x = msk(date);
     const eventAt = new Date(Date.UTC(x.y, x.m, x.d, 0, 0) + (slot.start - TZ_OFFSET_MIN) * 60000);
     const [upd] = await this.sql`update rounds set status = 'confirmed', confirmed_slot = ${this.sql.json(slot)}, confirmed_at = ${this.now()},
       event_at = ${eventAt} where id = ${r.id} and status = 'collecting' returning *`;
@@ -1179,7 +1187,7 @@ export class Bot {
     const going = ps.filter((p) => p.status === "going").map((p) => esc(p.name));
     const maybe = ps.filter((p) => p.status === "maybe").map((p) => esc(p.name));
     return `🎉 <b>«${esc(m.title)}» · встреча назначена</b>\n\n` +
-      `🗓 <b>${slotText(r.created_at, slot, true)}</b>\n` +
+      `🗓 <b>${slotText(ws(r), slot, true)}</b>\n` +
       (place.chosen && place.chosen !== "none" ? `📍 <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` · <a href="${place.chosen_url}">маршрут</a>` : ""}\n` : "") +
       (going.length ? `👥 ${going.join(", ")}${maybe.length ? ` <i>+ под вопросом: ${maybe.join(", ")}</i>` : ""}\n` : "") +
       (r.place?.decided ? `<i>${esc(r.place.decided)}</i>\n` : "") +
