@@ -373,7 +373,7 @@ globalThis.fetch = realFetch;
     pre.searchParams.get("status") === "ok" && pre.searchParams.get("pre") === "1" && store.size === 1 &&
     evP.status === "tentative" && /предварительно/.test(evP.summary) && evP.start.dateTime === "2026-12-10T19:00:00", [pre.toString(), evP]);
   await sql`update rounds set status = ${rc.status}, confirmed_at = ${new Date(t.getTime() + 60000)} where id = ${rid}`;
-  check("в итоговой карточке просим обновить предварительное событие", /предварительное время/.test(await gbot.calendarLine((await sql`select * from rounds where id = ${rid}`)[0])));
+  check("в итоговой карточке просим обновить предварительное событие", /событие в календаре устарело/.test(await gbot.calendarLine((await sql`select * from rounds where id = ${rid}`)[0])));
   const goF = await get(`/gcal?r=${rid}&s=${sig}`);
   const fin = new URL(await get(`/gcal/callback?code=c6&state=${encodeURIComponent(new URL(goF).searchParams.get("state")!)}`));
   const evF = [...store.values()][0];
