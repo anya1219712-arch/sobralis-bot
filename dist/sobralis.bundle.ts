@@ -401,6 +401,174 @@ async function fetchMoscowStations(fetcher = fetch) {
   return [...seen.values()];
 }
 
+// supabase/functions/sobralis/calendar.ts
+var SCOPES = "openid profile https://www.googleapis.com/auth/calendar.events";
+var b64url = (s) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+var unb64url = (s) => decodeURIComponent(escape(atob(s.replace(/-/g, "+").replace(/_/g, "/"))));
+async function hmacHex(secret, data) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sha256Hex(data) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+var linkSig = async (secret, roundId) => (await hmacHex(secret, `gcal:${roundId}`)).slice(0, 16);
+var eventIdFor = async (roundId, subHash) => "sob" + (await sha256Hex(`${roundId}:${subHash}`)).slice(0, 40);
+function mskLocal(d) {
+  const x = new Date(d.getTime() + 3 * 36e5);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${x.getUTCFullYear()}-${p(x.getUTCMonth() + 1)}-${p(x.getUTCDate())}T${p(x.getUTCHours())}:${p(x.getUTCMinutes())}:00`;
+}
+async function log(d, row) {
+  await d.sql`insert into calendar_log (round_id, step, status, event_id, error, sub_hash, ms, is_test, created_at)
+    values (${row.round_id ?? null}, ${row.step}, ${row.status}, ${row.event_id ?? null}, ${row.error ?? null}, ${row.sub_hash ?? null},
+            ${row.ms ?? null}, ${row.is_test ?? false}, ${d.now()})`;
+}
+var redirect = (to) => new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
+function resultLink(d, q) {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v != null && v !== "") u.set(k, v);
+  return `${d.google.resultUrl}?${u.toString()}`;
+}
+async function gcalStart(d, url) {
+  const roundId = url.searchParams.get("r") ?? "";
+  const sig = url.searchParams.get("s") ?? "";
+  const fail = url.searchParams.get("fail") === "1";
+  const [r] = /^[0-9a-f-]{36}$/.test(roundId) ? await d.sql`select id, status, is_test from rounds where id = ${roundId}` : [];
+  if (!r || sig !== await linkSig(d.secret, roundId)) {
+    await log(d, { round_id: r?.id ?? null, step: "start", status: "error", error: "\u043D\u0435\u0432\u0435\u0440\u043D\u0430\u044F \u0441\u0441\u044B\u043B\u043A\u0430" });
+    return redirect(resultLink(d, { status: "error", reason: "\u0421\u0441\u044B\u043B\u043A\u0430 \u0443\u0441\u0442\u0430\u0440\u0435\u043B\u0430 \u0438\u043B\u0438 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430. \u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0438\u0437 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u0432 Telegram." }));
+  }
+  if (r.status !== "confirmed") {
+    await log(d, { round_id: r.id, step: "start", status: "error", error: "\u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430", is_test: r.is_test });
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u0435\u0449\u0451 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0438\u043B\u0438 \u0435\u0451 \u043F\u0435\u0440\u0435\u0441\u043E\u0431\u0438\u0440\u0430\u044E\u0442. \u0414\u043E\u0436\u0434\u0438\u0442\u0435\u0441\u044C \u043D\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438." }));
+  }
+  await log(d, { round_id: r.id, step: "start", status: "ok", is_test: r.is_test });
+  const payload = JSON.stringify({ r: roundId, f: fail && r.is_test ? 1 : 0, e: d.now().getTime() + 15 * 6e4 });
+  const state = `${b64url(payload)}.${(await hmacHex(d.secret, payload)).slice(0, 32)}`;
+  const q = new URLSearchParams({
+    client_id: d.google.clientId,
+    redirect_uri: `${d.functionUrl}/gcal/callback`,
+    response_type: "code",
+    scope: SCOPES,
+    state,
+    prompt: "select_account",
+    access_type: "online",
+    include_granted_scopes: "true"
+  });
+  return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${q}`);
+}
+async function gcalCallback(d, url) {
+  const t0 = Date.now();
+  const f = d.google.fetch ?? fetch;
+  const [p64, sig] = (url.searchParams.get("state") ?? "").split(".");
+  let st = null;
+  try {
+    const payload = unb64url(p64);
+    if (sig && sig === (await hmacHex(d.secret, payload)).slice(0, 32)) st = JSON.parse(payload);
+  } catch {
+  }
+  if (!st || st.e < d.now().getTime()) {
+    await log(d, { step: "callback", status: "error", error: "state \u0443\u0441\u0442\u0430\u0440\u0435\u043B \u0438\u043B\u0438 \u043F\u043E\u0434\u0434\u0435\u043B\u0430\u043D" });
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0440\u0435\u043C\u044F \u0432\u0445\u043E\u0434\u0430 \u0438\u0441\u0442\u0435\u043A\u043B\u043E. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0432 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435 \u0435\u0449\u0451 \u0440\u0430\u0437." }));
+  }
+  const retry = `${d.functionUrl}/gcal?r=${st.r}&s=${await linkSig(d.secret, st.r)}`;
+  const [r] = await d.sql`select * from rounds where id = ${st.r}`;
+  const [m] = r ? await d.sql`select * from meetings where id = ${r.meeting_id}` : [];
+  if (!r || !m || r.status !== "confirmed" || !r.event_at) {
+    await log(d, { round_id: st.r, step: "callback", status: "error", error: "\u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430", is_test: r?.is_test });
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0438\u043B\u0438 \u0435\u0451 \u043F\u0435\u0440\u0435\u0441\u043E\u0431\u0438\u0440\u0430\u044E\u0442.", retry }));
+  }
+  if (url.searchParams.get("error")) {
+    await log(d, { round_id: r.id, step: "auth", status: "error", error: `Google: ${url.searchParams.get("error")}`, is_test: r.is_test });
+    return redirect(resultLink(d, { status: "error", reason: "\u0412\u0445\u043E\u0434 \u0447\u0435\u0440\u0435\u0437 Google \u043E\u0442\u043C\u0435\u043D\u0451\u043D \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u043D\u043E.", retry }));
+  }
+  let subHash = null;
+  try {
+    const tr = await f("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code: url.searchParams.get("code") ?? "",
+        client_id: d.google.clientId,
+        client_secret: d.google.clientSecret,
+        redirect_uri: `${d.functionUrl}/gcal/callback`,
+        grant_type: "authorization_code"
+      }).toString()
+    });
+    const tj = await tr.json();
+    if (!tr.ok || !tj.access_token) throw new Error(`\u0432\u0445\u043E\u0434 \u0447\u0435\u0440\u0435\u0437 Google: ${tj.error_description ?? tj.error ?? tr.status}`);
+    const idt = JSON.parse(unb64url(String(tj.id_token ?? "").split(".")[1] ?? "e30"));
+    subHash = (await sha256Hex(`${d.secret}:${idt.sub ?? tj.access_token}`)).slice(0, 24);
+    const name = String(idt.given_name ?? idt.name ?? "\u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A").slice(0, 40);
+    if (st.f) throw new Error("\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u043E\u0448\u0438\u0431\u043A\u0430: Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B (\u0432\u044B\u0437\u0432\u0430\u043D\u0430 \u043D\u0430\u0440\u043E\u0447\u043D\u043E \u0432 /testmode)");
+    const place = r.place ?? {};
+    const slot = r.confirmed_slot;
+    const start = new Date(r.event_at);
+    const end = new Date(start.getTime() + Math.max(30, (slot?.end ?? 0) - (slot?.start ?? 0) || m.duration_min || 90) * 6e4);
+    const [v] = place.chosen && place.chosen !== "none" ? await d.sql`select name, address, metro from venues where id = ${Number(place.chosen)}` : [];
+    const ps = await d.sql`select name from participants where round_id = ${r.id} and status = 'going' order by updated_at`;
+    const eventId = await eventIdFor(r.id, subHash);
+    const body = {
+      id: eventId,
+      summary: m.title,
+      location: v ? [v.name, v.address, v.metro ? `\u043C. ${v.metro}` : ""].filter(Boolean).join(", ") : void 0,
+      description: [
+        "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0432 Telegram-\u0431\u043E\u0442\u0435 \xAB\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C\xBB.",
+        ps.length ? `\u0418\u0434\u0443\u0442: ${ps.map((x) => x.name).join(", ")}.` : "",
+        place.chosen_url ? `\u041C\u0430\u0440\u0448\u0440\u0443\u0442: ${place.chosen_url}` : place.chosen === "none" ? "\u041C\u0435\u0441\u0442\u043E \u2014 \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435." : ""
+      ].filter(Boolean).join("\n"),
+      start: { dateTime: mskLocal(start), timeZone: "Europe/Moscow" },
+      end: { dateTime: mskLocal(end), timeZone: "Europe/Moscow" },
+      reminders: { useDefault: true },
+      source: { title: "\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C", url: "https://t.me/sobralis_meet_bot" }
+    };
+    const auth = { Authorization: `Bearer ${tj.access_token}`, "Content-Type": "application/json" };
+    const base = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+    let ev = await f(base, { method: "POST", headers: auth, body: JSON.stringify(body) });
+    let step = "inserted";
+    if (ev.status === 409) {
+      const got = await f(`${base}/${eventId}`, { headers: auth });
+      const gj = await got.json();
+      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) && (gj.location ?? "") === (body.location ?? "");
+      if (same) {
+        ev = new Response(JSON.stringify(gj), { status: 200 });
+        step = "existing";
+      } else {
+        ev = await f(`${base}/${eventId}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, status: "confirmed" }) });
+        step = got.ok && gj.status !== "cancelled" ? "updated" : "restored";
+      }
+    }
+    const ej = await ev.json();
+    if (!ev.ok || !ej.htmlLink) throw new Error(`Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C: ${ej.error?.message ?? ev.status}`);
+    await d.sql`insert into calendar_events (round_id, sub_hash, event_id, html_link, name, is_test, created_at)
+      values (${r.id}, ${subHash}, ${eventId}, ${ej.htmlLink}, ${name}, ${r.is_test}, ${d.now()})
+      on conflict (round_id, sub_hash) do update set html_link = excluded.html_link, name = excluded.name, created_at = excluded.created_at`;
+    await log(d, { round_id: r.id, step, status: "ok", event_id: eventId, sub_hash: subHash, ms: Date.now() - t0, is_test: r.is_test });
+    if (step !== "existing") await d.onAdded?.(r.id).catch(() => null);
+    return redirect(resultLink(d, {
+      status: step === "existing" ? "existing" : "ok",
+      link: ej.htmlLink,
+      title: m.title,
+      when: `${start.toISOString()}`,
+      place: v ? `${v.name}, \u043C. ${v.metro}` : place.chosen === "none" ? "\u043C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435" : "",
+      id: eventId.slice(0, 11)
+    }));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    await log(d, { round_id: r.id, step: "insert", status: "error", error: msg.slice(0, 300), sub_hash: subHash, ms: Date.now() - t0, is_test: r.is_test });
+    return redirect(resultLink(d, { status: "error", reason: msg.slice(0, 200), retry, title: m.title }));
+  }
+}
+async function calendarLog(d, includeTest) {
+  return await d.sql`select to_char(l.created_at at time zone 'Europe/Moscow', 'YYYY-MM-DD HH24:MI:SS') as at_msk,
+      left(l.round_id::text, 8) as meeting, l.step, l.status, left(l.event_id, 14) as event_id, l.error, l.ms, l.is_test,
+      left(l.sub_hash, 6) as account
+    from calendar_log l where ${includeTest} or not l.is_test order by l.id desc limit 100`;
+}
+
 // supabase/functions/sobralis/bot.ts
 var KIND_ONE = { coffee: "\u043A\u043E\u0444\u0435\u0439\u043D\u044F", restaurant: "\u0440\u0435\u0441\u0442\u043E\u0440\u0430\u043D", bar: "\u0431\u0430\u0440" };
 var TZ_OFFSET_MIN = 3 * 60;
@@ -475,6 +643,7 @@ var BUTTON_ICONS = {
   "\u{1F4CB}": "5906878465038096232",
   "\u270F\uFE0F": "5821048615983912642",
   "\u{1F5D3}": "5906800373942719982",
+  "\u{1F4C5}": "5906800373942719982",
   "\u{1F4AC}": "5820975760453671604",
   "\u2728": "5909151456220419904"
 };
@@ -855,9 +1024,9 @@ ${this.peopleLine(await this.participants(r.id))}
       await this.sql`delete from participants where round_id = ${r.id} and user_id = ${user.id}`;
     } else {
       const status = ["going", "maybe", "no"][pa.option_ids[0]] ?? "maybe";
-      await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at)
-        values (${r.id}, ${user.id}, ${nameOf(user)}, ${status}, ${r.is_test}, ${this.now()})
-        on conflict (round_id, user_id) do update set status = excluded.status, name = excluded.name, updated_at = excluded.updated_at`;
+      await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at, via)
+        values (${r.id}, ${user.id}, ${nameOf(user)}, ${status}, ${r.is_test}, ${this.now()}, 'poll')
+        on conflict (round_id, user_id) do update set status = excluded.status, name = excluded.name, updated_at = excluded.updated_at, via = 'poll'`;
     }
     await this.event("poll_vote", { round: r.id, meeting: r.meeting_id, user: user.id, test: r.is_test, props: { options: pa.option_ids } });
     const { m } = await this.roundCtx(r.id);
@@ -871,9 +1040,9 @@ ${this.peopleLine(await this.participants(r.id))}
     const { m } = await this.roundCtx(r.id);
     const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
     if (!ps.length) throw new UserError("\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0442\u043C\u0435\u0442\u043E\u043A \u2014 \u0441\u0432\u043E\u0434\u043A\u0443 \u0441\u043E\u0431\u0435\u0440\u0443 \u043F\u043E\u0441\u043B\u0435 \u043D\u0438\u0445.");
-    const log = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
+    const log2 = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
     await this.sql`update rounds set collects = collects + 1 where id = ${r.id}`;
-    const an = await this.analyze(r, m, ps, log);
+    const an = await this.analyze(r, m, ps, log2);
     for (const p of ps) {
       const parsed = an.people[p.user_id];
       if (!parsed) continue;
@@ -915,13 +1084,15 @@ ${this.peopleLine(await this.participants(r.id))}
     place.mid = pts.length ? mid : null;
     place.limit = 12;
     await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)}, place = ${this.sql.json(place)} where id = ${r.id}`;
+    const keys = slots.map(slotKey);
+    await this.sql`delete from votes where round_id = ${r.id} and kind = 'time' and not (option = any(${keys}::text[]))`;
     await this.event("collect_requested", {
       chat: chatId,
       meeting: m.id,
       round: r.id,
       user: from?.id,
       test: r.is_test,
-      props: { via: an.via, participants: ps.length, with_time: people.length, slots: slots.length, stations: pts.length, mentioned: mentioned.length, log: log.length }
+      props: { via: an.via, participants: ps.length, with_time: people.length, slots: slots.length, stations: pts.length, mentioned: mentioned.length, log: log2.length }
     });
     await this.setSession(`an:${r.id}`, { noData: ps.filter((p) => !an.people[p.user_id]).map((p) => p.name), noneWeek: people.filter((p) => p.parsed.noneThisWeek).map((p) => p.name), via: an.via });
     if (r.summary_message_id) await this.del(chatId, r.summary_message_id);
@@ -931,10 +1102,10 @@ ${this.peopleLine(await this.participants(r.id))}
   }
   /** Разбор переписки: нейросеть, а без неё — правила. */
   // deno-lint-ignore no-explicit-any
-  async analyze(r, m, ps, log) {
-    if (this.env.llm && log.length) {
+  async analyze(r, m, ps, log2) {
+    if (this.env.llm && log2.length) {
       try {
-        const res = await llmCollect(this.env.llm, m.title, r.created_at, ps, log);
+        const res = await llmCollect(this.env.llm, m.title, r.created_at, ps, log2);
         if (res) return { ...res, via: "llm" };
       } catch (e) {
         console.error("llm collect failed", e);
@@ -945,7 +1116,7 @@ ${this.peopleLine(await this.participants(r.id))}
     for (const p of ps) {
       let acc = null;
       const used = [];
-      for (const l of log.filter((x) => x.user_id === p.user_id)) {
+      for (const l of log2.filter((x) => x.user_id === p.user_id)) {
         if (!strongAvailability(l.text)) continue;
         const parsed = parseAvailability(l.text, msk(r.created_at).dow, r.created_at);
         if (!parsed) continue;
@@ -959,14 +1130,14 @@ ${this.peopleLine(await this.participants(r.id))}
     }
     const stations = [];
     const list = await this.stations();
-    for (const l of log) {
+    for (const l of log2) {
       if (l.text.split(/\s+/).length > 10) continue;
       const s = matchStation(l.text, list);
       if (s) stations.push({ user: l.user_id, name: s.name });
     }
     const venues = [];
     const all = await this.sql`select name from venues where is_active`;
-    for (const l of log) for (const v of all) if (v.name.length >= 4 && l.text.toLowerCase().includes(v.name.toLowerCase())) venues.push({ name: v.name, by: l.name });
+    for (const l of log2) for (const v of all) if (v.name.length >= 4 && l.text.toLowerCase().includes(v.name.toLowerCase())) venues.push({ name: v.name, by: l.name });
     return { people, evidence, stations, venues, format: null, vibe: null, via: "text" };
   }
   async summaryText(roundId) {
@@ -1147,42 +1318,27 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
   // deno-lint-ignore no-explicit-any
   async importVenues(items) {
     const FORM = { coffee: ["work", "friends"], restaurant: ["friends"], bar: ["friends", "party"] };
+    let added = 0, updated = 0;
     const today = this.now().toISOString().slice(0, 10);
-    const seen = /* @__PURE__ */ new Set();
-    const rows = items.filter((x) => x?.ya_id && x.name && ["coffee", "restaurant", "bar"].includes(x.kind) && !seen.has(String(x.ya_id)) && seen.add(String(x.ya_id))).map((x) => ({
-      ya_id: String(x.ya_id),
-      name: String(x.name).slice(0, 120),
-      address: x.address ?? null,
-      metro: x.metro ?? "\u2014",
-      formats: FORM[x.kind],
-      description: String(x.snippet || `${x.category ?? ""} \u0443 \u043C. ${x.metro ?? ""}`).slice(0, 300),
-      source_url: x.maps_url ?? `https://yandex.ru/maps/org/${x.ya_id}/`,
-      kind: x.kind,
-      category: x.category ?? null,
-      photo_url: x.photo_url ?? null,
-      maps_url: x.maps_url ?? null,
-      lat: x.lat ?? null,
-      lng: x.lng ?? null,
-      avg_check: x.avg_check ?? null,
-      price_level: priceLevel(x.avg_check),
-      ya_rating: x.rating ?? null,
-      ya_reviews: x.reviews ?? null
-    }));
-    if (!rows.length) return { added: 0, updated: 0 };
-    const res = await this.sql`
-      insert into venues (city, name, address, metro, formats, vibes, description, source_title, source_url, source_date,
-        kind, category, photo_url, maps_url, lat, lng, avg_check, price_level, ya_id, ya_rating, ya_reviews, origin)
-      select 'Москва', x.name, x.address, x.metro, x.formats, '{}'::text[], x.description, 'Яндекс Карты', x.source_url, ${today}::date,
-        x.kind, x.category, x.photo_url, x.maps_url, x.lat, x.lng, x.avg_check, x.price_level, x.ya_id, x.ya_rating, x.ya_reviews, 'yandex'
-      from jsonb_to_recordset(${this.sql.json(rows)}) as x(ya_id text, name text, address text, metro text, formats text[], description text,
-        source_url text, kind text, category text, photo_url text, maps_url text, lat float8, lng float8, avg_check text, price_level int2,
-        ya_rating real, ya_reviews int)
-      on conflict (ya_id) where ya_id is not null do update set
-        avg_check = coalesce(excluded.avg_check, venues.avg_check), price_level = coalesce(excluded.price_level, venues.price_level),
-        ya_rating = excluded.ya_rating, ya_reviews = excluded.ya_reviews, lat = coalesce(venues.lat, excluded.lat), lng = coalesce(venues.lng, excluded.lng),
-        photo_url = coalesce(venues.photo_url, excluded.photo_url), category = coalesce(venues.category, excluded.category)
-      returning (xmax = 0) as inserted`;
-    const added = res.filter((x) => x.inserted).length, updated = res.length - added;
+    for (const x of items) {
+      if (!x?.ya_id || !x.name || !["coffee", "restaurant", "bar"].includes(x.kind)) continue;
+      const pl = priceLevel(x.avg_check);
+      const [ex] = await this.sql`select id from venues where ya_id = ${String(x.ya_id)}`;
+      if (ex) {
+        await this.sql`update venues set avg_check = coalesce(${x.avg_check ?? null}, avg_check), price_level = coalesce(${pl}, price_level),
+          ya_rating = ${x.rating ?? null}, ya_reviews = ${x.reviews ?? null}, lat = coalesce(lat, ${x.lat ?? null}), lng = coalesce(lng, ${x.lng ?? null}),
+          photo_url = coalesce(photo_url, ${x.photo_url ?? null}), category = coalesce(category, ${x.category ?? null}) where id = ${ex.id}`;
+        updated++;
+        continue;
+      }
+      await this.sql`insert into venues (city, name, address, metro, formats, vibes, description, source_title, source_url, source_date,
+          kind, category, photo_url, maps_url, lat, lng, avg_check, price_level, ya_id, ya_rating, ya_reviews, origin)
+        values ('Москва', ${String(x.name).slice(0, 120)}, ${x.address ?? null}, ${x.metro ?? "\u2014"}, ${FORM[x.kind]}, '{}'::text[],
+          ${String(x.snippet || `${x.category ?? ""} \u0443 \u043C. ${x.metro ?? ""}`).slice(0, 300)}, 'Яндекс Карты', ${x.maps_url ?? `https://yandex.ru/maps/org/${x.ya_id}/`}, ${today},
+          ${x.kind}, ${x.category ?? null}, ${x.photo_url ?? null}, ${x.maps_url ?? null}, ${x.lat ?? null}, ${x.lng ?? null}, ${x.avg_check ?? null}, ${pl},
+          ${String(x.ya_id)}, ${x.rating ?? null}, ${x.reviews ?? null}, 'yandex')`;
+      added++;
+    }
     await this.event("venues_imported", { props: { added, updated } });
     return { added, updated };
   }
@@ -1486,8 +1642,8 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const me = ps.find((p) => p.user_id === from.id);
     if (me?.status === "no") return "\u0412\u044B \u043E\u0442\u043C\u0435\u0442\u0438\u043B\u0438 \xAB\u041D\u0435 \u0441\u043C\u043E\u0433\u0443\xBB. \u041F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0432 \u043E\u043F\u0440\u043E\u0441\u0435, \u0435\u0441\u043B\u0438 \u043F\u043B\u0430\u043D\u044B \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C";
     if (me) return null;
-    await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at)
-      values (${r.id}, ${from.id}, ${nameOf(from)}, 'going', ${r.is_test}, ${this.now()}) on conflict (round_id, user_id) do nothing`;
+    await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at, via)
+      values (${r.id}, ${from.id}, ${nameOf(from)}, 'going', ${r.is_test}, ${this.now()}, 'vote') on conflict (round_id, user_id) do nothing`;
     const { m } = await this.roundCtx(r.id);
     if (r.pin_message_id) await this.edit(m.chat_id, r.pin_message_id, await this.plashkaText(r.id)).catch(() => null);
     return null;
@@ -1504,7 +1660,9 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
   async voteState(roundId) {
     const ps = (await this.participants(roundId)).filter((p) => p.status !== "no");
     const vs = await this.votes(roundId);
-    const t = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
+    const [rr] = await this.sql`select proposed_slots from rounds where id = ${roundId}`;
+    const keys = new Set((rr?.proposed_slots ?? []).map(slotKey));
+    const t = new Set(vs.filter((v) => v.kind === "time" && keys.has(v.option)).map((v) => v.user_id));
     const pl = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
     const active = ps.length;
     const votedTime = ps.filter((p) => t.has(p.user_id)).length;
@@ -1514,8 +1672,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
   async autoFinalize(roundId, from) {
     const st = await this.voteState(roundId);
     if (!st.all) return false;
-    await this.finalizeByVotes(roundId, from);
-    return true;
+    return await this.finalizeByVotes(roundId, from);
   }
   /** Победитель — вариант с наибольшим числом голосов; при равенстве — тот, что выше в сводке. */
   // deno-lint-ignore no-explicit-any
@@ -1525,7 +1682,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const vs = await this.votes(r.id);
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
     const slot = [...slots].map((s, i) => ({ s, i, n: vt.get(slotKey(s))?.length ?? 0 })).sort((a, b) => b.n - a.n || a.i - b.i)[0];
-    if (!slot || !slot.n) return;
+    if (!slot || !slot.n) return false;
     const place = r.place ?? {};
     const order = [...(place.ranked ?? []).map(String), "none"];
     const top = [...vpl.entries()].sort((a, b) => b[1].length - a[1].length || (order.indexOf(a[0]) + 999) % 999 - (order.indexOf(b[0]) + 999) % 999)[0];
@@ -1544,7 +1701,8 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const st = await this.voteState(r.id);
     place.decided = st.all ? `\u0420\u0435\u0448\u0438\u043B\u0438 \u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0435\u043C: \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438 \u0432\u0441\u0435 ${st.active}.` : `\u041D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u043E \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C: ${st.votedTime} \u0438\u0437 ${st.active}${from ? ` \xB7 \u043D\u0430\u0436\u0430\u043B(\u0430) ${nameOf(from)}` : ""}.`;
     await this.sql`update rounds set picked_slot = ${this.sql.json(slot.s)}, place = ${this.sql.json(place)} where id = ${r.id}`;
-    return this.finalize(r.id, from);
+    await this.finalize(r.id, from);
+    return true;
   }
   /** Пересобрать назначенную встречу: голоса сохраняются, их можно поменять. */
   // deno-lint-ignore no-explicit-any
@@ -1619,6 +1777,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     await this.cleanup(m.chat_id, r.id);
     await this.sql`delete from chat_log where round_id = ${r.id}`;
     const [fresh] = await this.sql`select * from rounds where id = ${r.id}`;
+    if (this.env.google) fresh.place = { ...fresh.place ?? {}, gcal_sig: await linkSig(this.env.webhookSecret, r.id) };
     const card = await this.send(m.chat_id, await this.cardText(r.id), this.cardKb(fresh));
     fresh.place = { ...fresh.place ?? {}, card_id: card.message_id };
     await this.sql`update rounds set place = ${this.sql.json(fresh.place)} where id = ${r.id}`;
@@ -1638,13 +1797,13 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
 ` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}
 ` : "") + (going.length ? `\u{1F465} ${going.join(", ")}${maybe.length ? ` <i>+ \u043F\u043E\u0434 \u0432\u043E\u043F\u0440\u043E\u0441\u043E\u043C: ${maybe.join(", ")}</i>` : ""}
 ` : "") + (r.place?.decided ? `<i>${esc(r.place.decided)}</i>
-` : "") + `
+` : "") + await this.calendarLine(r) + `
 <i>${r.day_reminder === "off" ? "\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435 \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u043E" : `\u041D\u0430\u043F\u043E\u043C\u043D\u044E ${day}`}.${m.recurrence === "weekly" ? " \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u0443\u044E \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438." : ""}</i>`;
   }
   // deno-lint-ignore no-explicit-any
   cardKb(r) {
     const mk = (on, t) => (on ? "\u2713 " : "") + t;
-    return this.kb([
+    const kb = this.kb([
       [
         [mk(r.day_reminder === "morning", "\u{1F514} \u0423\u0442\u0440\u043E\u043C"), `rd:${r.id}:morning`],
         [mk(r.day_reminder === "day_before", "\u0417\u0430 \u0434\u0435\u043D\u044C"), `rd:${r.id}:day_before`],
@@ -1654,6 +1813,37 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
       [[r.next_round_at ? "\u2713 \u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E" : "\u{1F501} \u041F\u043E\u0432\u0442\u043E\u0440\u044F\u0442\u044C \u043A\u0430\u0436\u0434\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E", `rw:${r.id}`]],
       [["\u270F\uFE0F \u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u0432\u0440\u0435\u043C\u044F \u0438\u043B\u0438 \u043C\u0435\u0441\u0442\u043E", `ed:${r.id}`]]
     ]);
+    if (this.env.google && this.env.functionUrl && r.place?.gcal_sig) {
+      kb.reply_markup.inline_keyboard.splice(1, 0, [{ text: "\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C", url: `${this.env.functionUrl}/gcal?r=${r.id}&s=${r.place.gcal_sig}` }]);
+    }
+    return kb;
+  }
+  /** Строка в карточке: у кого встреча уже в Google Календаре; если встречу пересобрали — просим обновить. */
+  // deno-lint-ignore no-explicit-any
+  async calendarLine(r) {
+    if (!this.env.google) return "";
+    const rows = await this.sql`select name, created_at < ${r.confirmed_at ?? r.created_at} as stale
+      from calendar_events where round_id = ${r.id} order by created_at`;
+    if (!rows.length) return "";
+    const fresh = rows.filter((x) => !x.stale).map((x) => esc(x.name)), stale = rows.filter((x) => x.stale).map((x) => esc(x.name));
+    return (fresh.length ? `\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u0435 \u0443: ${fresh.join(", ")}
+` : "") + (stale.length ? `\u{1F4C5} <i>${stale.join(", ")}: \u0432\u0440\u0435\u043C\u044F \u043F\u043E\u043C\u0435\u043D\u044F\u043B\u043E\u0441\u044C \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C\xBB \u0435\u0449\u0451 \u0440\u0430\u0437, \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F</i>
+` : "");
+  }
+  /** После добавления в календарь обновляем карточку в чате. */
+  async refreshCard(roundId) {
+    const { r, m } = await this.roundCtx(roundId);
+    if (r.status === "confirmed" && r.place?.card_id) await this.edit(m.chat_id, r.place.card_id, await this.cardText(r.id), this.cardKb(r));
+  }
+  calendarDeps() {
+    return {
+      sql: this.sql,
+      secret: this.env.webhookSecret,
+      functionUrl: this.env.functionUrl ?? "",
+      google: this.env.google,
+      now: () => this.now(),
+      onAdded: (id) => this.refreshCard(id)
+    };
   }
   // deno-lint-ignore no-explicit-any
   async roundCtx(roundId) {
@@ -1794,9 +1984,9 @@ async function llmReview(llm, venue, comment, score) {
     summary: o.summary ? String(o.summary).slice(0, 160) : comment.slice(0, 140)
   };
 }
-async function llmCollect(llm, title, start, ps, log) {
+async function llmCollect(llm, title, start, ps, log2) {
   const s = msk(start);
-  const lines = log.slice(-300).map((l) => `[${l.name} id=${l.user_id}] ${l.text.replace(/\s+/g, " ").slice(0, 400)}`).join("\n").slice(-15e3);
+  const lines = log2.slice(-300).map((l) => `[${l.name} id=${l.user_id}] ${l.text.replace(/\s+/g, " ").slice(0, 400)}`).join("\n").slice(-15e3);
   const sys = `\u0422\u044B \u043F\u043E\u043C\u043E\u0449\u043D\u0438\u043A \u0431\u043E\u0442\u0430, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u0434\u043E\u0433\u043E\u0432\u0430\u0440\u0438\u0432\u0430\u0435\u0442\u0441\u044F \u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0435 \xAB${title}\xBB. \u0422\u0435\u0431\u0435 \u0434\u0430\u044E\u0442 \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0443 \u0433\u0440\u0443\u043F\u043F\u044B \u0441 \u043D\u0430\u0447\u0430\u043B\u0430 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u044F.
 \u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 (id: \u0438\u043C\u044F): ${ps.map((p) => `${p.user_id}: ${p.name}`).join("; ")}.
 \u041E\u043A\u043D\u043E: 7 \u0434\u043D\u0435\u0439 \u043D\u0430\u0447\u0438\u043D\u0430\u044F \u0441 ${DAY_FULL[s.dow]}, ${s.d} ${MONTHS_FULL[s.m]}. \u0412\u0440\u0435\u043C\u044F \u043C\u043E\u0441\u043A\u043E\u0432\u0441\u043A\u043E\u0435. \u0414\u043D\u0438 \u043D\u0435\u0434\u0435\u043B\u0438: 1=\u043F\u043D \u2026 7=\u0432\u0441.
@@ -1867,6 +2057,12 @@ async function handleRequest(req, bot2) {
     if (body.startsWith("%5B")) body = decodeURIComponent(body.replace(/\+/g, " "));
     const items = JSON.parse(body.trim());
     return json({ ok: true, ...await bot2.importVenues(items) });
+  }
+  if (path.endsWith("/gcal/callback") && bot2.env.google) return await gcalCallback(bot2.calendarDeps(), url);
+  if (path.endsWith("/gcal") && bot2.env.google) return await gcalStart(bot2.calendarDeps(), url);
+  if (path.endsWith("/calendar-log")) {
+    if (!bot2.env.google) return json({ error: "calendar integration is off" }, 404);
+    return json({ note: "\u0416\u0443\u0440\u043D\u0430\u043B \u0438\u043D\u0442\u0435\u0433\u0440\u0430\u0446\u0438\u0438 \u0441 Google Calendar. \u0411\u0435\u0437 \u043B\u0438\u0447\u043D\u044B\u0445 \u0434\u0430\u043D\u043D\u044B\u0445: \u0430\u043A\u043A\u0430\u0443\u043D\u0442 \u2014 6 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432 \u0445\u044D\u0448\u0430.", rows: await calendarLog(bot2.calendarDeps(), url.searchParams.get("test") === "1") });
   }
   if (path.endsWith("/metrics")) {
     const includeTest = url.searchParams.get("test") === "1";
@@ -1944,6 +2140,11 @@ var bot = new Bot({
     dashboardUrl: env("DASHBOARD_URL") || void 0,
     placesUrl: env("PLACES_URL") || "https://anya1219712-arch.github.io/sobralis-bot/places.html",
     remindAfterHours: Number(env("REMIND_AFTER_HOURS") || 12),
+    google: env("GOOGLE_CLIENT_ID") && env("GOOGLE_CLIENT_SECRET") ? {
+      clientId: env("GOOGLE_CLIENT_ID"),
+      clientSecret: env("GOOGLE_CLIENT_SECRET"),
+      resultUrl: env("CALENDAR_RESULT_URL") || "https://anya1219712-arch.github.io/sobralis-bot/calendar.html"
+    } : null,
     llm: env("LLM_API_KEY") ? { apiKey: env("LLM_API_KEY"), baseUrl: env("LLM_BASE_URL") || void 0, model: env("LLM_MODEL") || void 0 } : null
   }
 });
