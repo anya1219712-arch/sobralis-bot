@@ -69,6 +69,23 @@ async function log(d: CalendarDeps, row: Record<string, any>) {
 
 const redirect = (to: string) => new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
 
+/** Время, которое лидирует в голосовании (при равенстве — выше в сводке). */
+// deno-lint-ignore no-explicit-any
+async function leaderSlot(d: CalendarDeps, r: any) {
+  const vs: { option: string }[] = await d.sql`select option from votes where round_id = ${r.id} and kind = 'time'`;
+  const n = (s: { dow: number; start: number }) => vs.filter((v) => v.option === `${s.dow}-${s.start}`).length;
+  // deno-lint-ignore no-explicit-any
+  return [...r.proposed_slots].sort((a: any, b: any) => n(b) - n(a))[0];
+}
+/** Дата и время варианта: окно планирования начинается в день старта (или пересборки сводки), время — по Москве. */
+// deno-lint-ignore no-explicit-any
+export function slotStart(r: any, slot: { dow: number; start: number }) {
+  const ws = new Date(new Date(r.place?.window_start ?? r.created_at).getTime() + 180 * 60000);
+  const dow = ws.getUTCDay() || 7;
+  const days = (slot.dow - dow + 7) % 7;
+  return new Date(Date.UTC(ws.getUTCFullYear(), ws.getUTCMonth(), ws.getUTCDate() + days) + (slot.start - 180) * 60000);
+}
+
 /** Что видит человек при сбое: по-человечески, без технических деталей (они остаются в журнале). */
 export function humanReason(msg: string) {
   if (msg.startsWith("учебная ошибка")) return "Google Календарь не ответил, событие не создано. Нажмите «Повторить» — дубля не будет.";
@@ -87,14 +104,14 @@ export async function gcalStart(d: CalendarDeps, url: URL) {
   const roundId = url.searchParams.get("r") ?? "";
   const sig = url.searchParams.get("s") ?? "";
   const fail = url.searchParams.get("fail") === "1";
-  const [r] = /^[0-9a-f-]{36}$/.test(roundId) ? await d.sql`select id, status, is_test from rounds where id = ${roundId}` : [];
+  const [r] = /^[0-9a-f-]{36}$/.test(roundId) ? await d.sql`select id, status, is_test, proposed_slots from rounds where id = ${roundId}` : [];
   if (!r || sig !== await linkSig(d.secret, roundId)) {
     await log(d, { round_id: r?.id ?? null, step: "start", status: "error", error: "неверная ссылка" });
     return redirect(resultLink(d, { status: "error", reason: "Ссылка устарела или повреждена. Откройте кнопку из карточки встречи в Telegram." }));
   }
-  if (r.status !== "confirmed") {
+  if (r.status !== "confirmed" && !(r.status === "collecting" && r.proposed_slots?.length)) {
     await log(d, { round_id: r.id, step: "start", status: "error", error: "встреча не назначена", is_test: r.is_test });
-    return redirect(resultLink(d, { status: "error", reason: "Встреча ещё не назначена или её пересобирают. Дождитесь новой карточки." }));
+    return redirect(resultLink(d, { status: "error", reason: "Варианты времени ещё не собраны. Нажмите «Обновить» в сводке, и кнопка заработает." }));
   }
   await log(d, { round_id: r.id, step: "start", status: "ok", is_test: r.is_test });
   const payload = JSON.stringify({ r: roundId, f: fail && r.is_test ? 1 : 0, e: d.now().getTime() + 15 * 60_000 });
@@ -123,9 +140,11 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
   const retry = `${d.functionUrl}/gcal?r=${st.r}&s=${await linkSig(d.secret, st.r)}`;
   const [r] = await d.sql`select * from rounds where id = ${st.r}`;
   const [m] = r ? await d.sql`select * from meetings where id = ${r.meeting_id}` : [];
-  if (!r || !m || r.status !== "confirmed" || !r.event_at) {
+  const confirmed = r?.status === "confirmed" && !!r.event_at;
+  const tentative = r?.status === "collecting" && (r.proposed_slots?.length ?? 0) > 0;
+  if (!r || !m || (!confirmed && !tentative)) {
     await log(d, { round_id: st.r, step: "callback", status: "error", error: "встреча не назначена", is_test: r?.is_test });
-    return redirect(resultLink(d, { status: "error", reason: "Встреча не назначена или её пересобирают.", retry }));
+    return redirect(resultLink(d, { status: "error", reason: "Варианты времени ещё не собраны. Нажмите «Обновить» в сводке.", retry }));
   }
   if (url.searchParams.get("error")) {
     await log(d, { round_id: r.id, step: "auth", status: "error", error: `Google: ${url.searchParams.get("error")}`, is_test: r.is_test });
@@ -150,20 +169,23 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
 
     // шаг 4: событие с детерминированным ID
     const place = r.place ?? {};
-    const slot = r.confirmed_slot;
-    const start = new Date(r.event_at);
+    // назначенная встреча — её время; пока голосуют — время, которое лидирует (событие «предварительно»)
+    const slot = confirmed ? r.confirmed_slot : r.picked_slot ?? await leaderSlot(d, r);
+    const start = confirmed ? new Date(r.event_at) : slotStart(r, slot);
     const end = new Date(start.getTime() + Math.max(30, (slot?.end ?? 0) - (slot?.start ?? 0) || m.duration_min || 90) * 60_000);
     const [v] = place.chosen && place.chosen !== "none" ? await d.sql`select name, address, metro from venues where id = ${Number(place.chosen)}` : [];
     const ps: { name: string }[] = await d.sql`select name from participants where round_id = ${r.id} and status = 'going' order by updated_at`;
     const eventId = await eventIdFor(r.id, subHash);
     const body = {
       id: eventId,
-      summary: m.title,
+      summary: confirmed ? m.title : `${m.title} · предварительно`,
+      status: confirmed ? "confirmed" : "tentative",
       location: v ? [v.name, v.address, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : undefined,
       description: [
-        "Встреча назначена в Telegram-боте «Собрались».",
+        confirmed ? "Встреча назначена в Telegram-боте «Собрались»." :
+          "Предварительно: это время сейчас лидирует в голосовании в Telegram-боте «Собрались». Когда встречу назначат, нажмите «📅 В Google Календарь» в итоговой карточке — событие обновится, дубля не будет.",
         ps.length ? `Идут: ${ps.map((x) => x.name).join(", ")}.` : "",
-        place.chosen_url ? `Маршрут: ${place.chosen_url}` : (place.chosen === "none" ? "Место — решите в чате." : ""),
+        place.chosen_url ? `Маршрут: ${place.chosen_url}` : (place.chosen === "none" ? "Место — решите в чате." : (confirmed ? "" : "Место пока выбирают в чате.")),
       ].filter(Boolean).join("\n"),
       start: { dateTime: mskLocal(start), timeZone: "Europe/Moscow" },
       end: { dateTime: mskLocal(end), timeZone: "Europe/Moscow" },
@@ -173,17 +195,17 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
     const auth = { Authorization: `Bearer ${tj.access_token}`, "Content-Type": "application/json" };
     const base = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
     let ev = await f(base, { method: "POST", headers: auth, body: JSON.stringify(body) });
-    let step = "inserted";
+    let step = confirmed ? "inserted" : "tentative";
     if (ev.status === 409) {
       // повтор: событие с этим ID уже есть — возвращаем его, а если человек его удалил — восстанавливаем
       // если встречу пересобрали и время или место поменялись — обновляем то же событие, а не создаём новое
       const got = await f(`${base}/${eventId}`, { headers: auth });
       const gj = await got.json();
-      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) &&
+      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) && gj.summary === body.summary &&
         (gj.location ?? "") === (body.location ?? "");
       if (same) { ev = new Response(JSON.stringify(gj), { status: 200 }); step = "existing"; }
       else {
-        ev = await f(`${base}/${eventId}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, status: "confirmed" }) });
+        ev = await f(`${base}/${eventId}`, { method: "PUT", headers: auth, body: JSON.stringify(body) });
         step = got.ok && gj.status !== "cancelled" ? "updated" : "restored";
       }
     }
@@ -200,7 +222,7 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
     return redirect(resultLink(d, {
       status: step === "existing" ? "existing" : "ok", link: ej.htmlLink, title: m.title,
       when: `${start.toISOString()}`, place: v ? [v.name, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : (place.chosen === "none" ? "место решите в чате" : ""),
-      id: eventId.slice(0, 11),
+      id: eventId.slice(0, 11), pre: confirmed ? undefined : "1",
     }));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

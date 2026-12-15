@@ -625,6 +625,10 @@ export class Bot {
       const st2 = await this.voteState(r.id);
       t += `\n<i>Голосуйте кнопками ниже — можно за несколько вариантов. Проголосовали: ${st2.votedBoth} из ${st2.active}. ` +
         `Назначу встречу, когда проголосуют все${st2.canFix ? " — или нажмите «Назначить по голосам»" : ""}.</i>\n`;
+      if (this.env.google) {
+        const cal: { name: string }[] = await this.sql`select name from calendar_events where round_id = ${r.id} order by created_at`;
+        if (cal.length) t += `📅 <i>Предварительно в Google Календаре у: ${cal.map((x) => esc(x.name)).join(", ")}. После назначения нажмите кнопку в итоговой карточке — событие обновится.</i>\n`;
+      }
     }
     if (an.via === "llm") t += `\n<i>Собрано с помощью ИИ — проверьте детали.</i>`;
     return t;
@@ -671,7 +675,13 @@ export class Bot {
     }
     if (r.status === "collecting" && (await this.voteState(r.id)).canFix) rows.push([["✅ Назначить по голосам", `fx:${r.id}`]]);
     rows.push([["🔄 Обновить", `co:${r.id}`], ["🔔 Напоминания", `rs:${r.id}`]]);
-    return this.kb(rows);
+    const kb = this.kb(rows);
+    // в календарь можно добавить ещё до назначения: предварительно, на лидирующее время; после назначения событие обновится
+    if (this.env.google && this.env.functionUrl && r.status === "collecting" && slots.length) {
+      kb.reply_markup.inline_keyboard.splice(kb.reply_markup.inline_keyboard.length - 1, 0,
+        [{ text: "📅 В Google Календарь · предварительно", url: `${this.env.functionUrl}/gcal?r=${r.id}&s=${await linkSig(this.env.webhookSecret, r.id)}` } as never]);
+    }
+    return kb;
   }
   async renderSummary(roundId: string) {
     const { r, m } = await this.roundCtx(roundId);
@@ -1217,12 +1227,13 @@ export class Bot {
     if (!rows.length) return "";
     const fresh = rows.filter((x) => !x.stale).map((x) => esc(x.name)), stale = rows.filter((x) => x.stale).map((x) => esc(x.name));
     return (fresh.length ? `📅 В Google Календаре у: ${fresh.join(", ")}\n` : "") +
-      (stale.length ? `📅 <i>${stale.join(", ")}: время поменялось — нажмите «В Google Календарь» ещё раз, событие обновится</i>\n` : "");
+      (stale.length ? `📅 <i>${stale.join(", ")}: в календаре предварительное время — нажмите «📅 В Google Календарь», событие обновится</i>\n` : "");
   }
   /** После добавления в календарь обновляем карточку в чате. */
   async refreshCard(roundId: string) {
     const { r, m } = await this.roundCtx(roundId);
     if (r.status === "confirmed" && r.place?.card_id) await this.edit(m.chat_id, r.place.card_id, await this.cardText(r.id), this.cardKb(r));
+    else if (r.status === "collecting") await this.renderSummary(r.id);
   }
   calendarDeps(): CalendarDeps {
     return { sql: this.sql, secret: this.env.webhookSecret, functionUrl: this.env.functionUrl ?? "", google: this.env.google!, now: () => this.now(),
