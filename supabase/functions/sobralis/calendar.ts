@@ -69,6 +69,13 @@ async function log(d: CalendarDeps, row: Record<string, any>) {
 
 const redirect = (to: string) => new Response(null, { status: 302, headers: { Location: to, "Cache-Control": "no-store" } });
 
+/** Что видит человек при сбое: по-человечески, без технических деталей (они остаются в журнале). */
+export function humanReason(msg: string) {
+  if (msg.startsWith("учебная ошибка")) return "Google Календарь не ответил, событие не создано. Нажмите «Повторить» — дубля не будет.";
+  if (msg.startsWith("вход через Google")) return "Не удалось подтвердить вход в Google, событие не создано. Нажмите «Повторить».";
+  return "Google Календарь сейчас не ответил, событие не создано. Нажмите «Повторить» — дубля не будет.";
+}
+
 function resultLink(d: CalendarDeps, q: Record<string, string | undefined>) {
   const u = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) if (v != null && v !== "") u.set(k, v);
@@ -122,7 +129,7 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
   }
   if (url.searchParams.get("error")) {
     await log(d, { round_id: r.id, step: "auth", status: "error", error: `Google: ${url.searchParams.get("error")}`, is_test: r.is_test });
-    return redirect(resultLink(d, { status: "error", reason: "Вход через Google отменён — событие не создано.", retry }));
+    return redirect(resultLink(d, { status: "error", reason: "Вход в Google не завершён, событие не создано. Можно попробовать ещё раз.", retry }));
   }
 
   let subHash: string | null = null;
@@ -192,13 +199,13 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
     // шаг 5: страница результата
     return redirect(resultLink(d, {
       status: step === "existing" ? "existing" : "ok", link: ej.htmlLink, title: m.title,
-      when: `${start.toISOString()}`, place: v ? `${v.name}, м. ${v.metro}` : (place.chosen === "none" ? "место решите в чате" : ""),
+      when: `${start.toISOString()}`, place: v ? [v.name, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : (place.chosen === "none" ? "место решите в чате" : ""),
       id: eventId.slice(0, 11),
     }));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     await log(d, { round_id: r.id, step: "insert", status: "error", error: msg.slice(0, 300), sub_hash: subHash, ms: Date.now() - t0, is_test: r.is_test });
-    return redirect(resultLink(d, { status: "error", reason: msg.slice(0, 200), retry, title: m.title }));
+    return redirect(resultLink(d, { status: "error", reason: humanReason(msg), retry, title: m.title }));
   }
 }
 
