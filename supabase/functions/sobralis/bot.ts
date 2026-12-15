@@ -36,6 +36,7 @@ export interface Deps {
     premiumEmoji?: boolean;
     buttonIcons?: boolean;     // премиум-эмодзи на кнопках (icon_custom_emoji_id)    // анимированные эмодзи (нужен Premium у владельца бота)
     placesUrl?: string;        // страница со всеми подборками мест
+    google?: GoogleEnv | null; // интеграция с Google Calendar (ДЗ 3)
   };
 }
 
@@ -49,6 +50,8 @@ const MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "и�
 const MONTHS_FULL = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 
 // ---------- мелкие помощники ----------
+
+import { type GoogleEnv, linkSig, gcalStart, gcalCallback, calendarLog, type CalendarDeps } from "./calendar.ts";
 
 const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const nameOf = (u: { first_name?: string; last_name?: string; username?: string }) =>
@@ -95,7 +98,7 @@ const BUTTON_ICONS: Record<string, string> = {
   "📍": "5908815967734995549", "🎯": "5821223923664033664", "⭐": "5821223923664033664", "🤝": "5821054933880805271",
   "✅": "5823716593833613465", "🔄": "5836718907242584157", "🔁": "5836718907242584157", "🔔": "5836672482941080791",
   "👍": "5820910678814235213", "➕": "5821042263727281841", "🔎": "5821216489075644810", "📋": "5906878465038096232",
-  "✏️": "5821048615983912642", "🗓": "5906800373942719982", "💬": "5820975760453671604", "✨": "5909151456220419904",
+  "✏️": "5821048615983912642", "🗓": "5906800373942719982", "📅": "5906800373942719982", "💬": "5820975760453671604", "✨": "5909151456220419904",
 };
 export function premiumize(html: string) {
   return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
@@ -453,9 +456,9 @@ export class Bot {
       await this.sql`delete from participants where round_id = ${r.id} and user_id = ${user.id}`;
     } else {
       const status = ["going", "maybe", "no"][pa.option_ids[0]] ?? "maybe";
-      await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at)
-        values (${r.id}, ${user.id}, ${nameOf(user)}, ${status}, ${r.is_test}, ${this.now()})
-        on conflict (round_id, user_id) do update set status = excluded.status, name = excluded.name, updated_at = excluded.updated_at`;
+      await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at, via)
+        values (${r.id}, ${user.id}, ${nameOf(user)}, ${status}, ${r.is_test}, ${this.now()}, 'poll')
+        on conflict (round_id, user_id) do update set status = excluded.status, name = excluded.name, updated_at = excluded.updated_at, via = 'poll'`;
     }
     await this.event("poll_vote", { round: r.id, meeting: r.meeting_id, user: user.id, test: r.is_test, props: { options: pa.option_ids } });
     const { m } = await this.roundCtx(r.id);
@@ -520,6 +523,9 @@ export class Bot {
     place.mid = pts.length ? mid : null;
     place.limit = 12;
     await this.sql`update rounds set proposed_slots = ${this.sql.json(slots)}, place = ${this.sql.json(place)} where id = ${r.id}`;
+    // варианты времени могли смениться: голоса за исчезнувшие варианты снимаем, их авторов попросим переголосовать
+    const keys = slots.map(slotKey);
+    await this.sql`delete from votes where round_id = ${r.id} and kind = 'time' and not (option = any(${keys}::text[]))`;
     await this.event("collect_requested", { chat: chatId, meeting: m.id, round: r.id, user: from?.id, test: r.is_test,
       props: { via: an.via, participants: ps.length, with_time: people.length, slots: slots.length, stations: pts.length, mentioned: mentioned.length, log: log.length } });
     await this.setSession(`an:${r.id}`, { noData: ps.filter((p) => !an.people[p.user_id]).map((p) => p.name), noneWeek: people.filter((p) => p.parsed.noneThisWeek).map((p) => p.name), via: an.via });
@@ -1033,8 +1039,9 @@ export class Bot {
     const me = ps.find((p) => p.user_id === from.id);
     if (me?.status === "no") return "Вы отметили «Не смогу». Переголосуйте в опросе, если планы изменились";
     if (me) return null;
-    await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at)
-      values (${r.id}, ${from.id}, ${nameOf(from)}, 'going', ${r.is_test}, ${this.now()}) on conflict (round_id, user_id) do nothing`;
+    // вошёл голосом, а не через опрос: в метрику «Отметились в опросе» не попадает
+    await this.sql`insert into participants (round_id, user_id, name, status, is_test, updated_at, via)
+      values (${r.id}, ${from.id}, ${nameOf(from)}, 'going', ${r.is_test}, ${this.now()}, 'vote') on conflict (round_id, user_id) do nothing`;
     const { m } = await this.roundCtx(r.id);
     if (r.pin_message_id) await this.edit(m.chat_id, r.pin_message_id, await this.plashkaText(r.id)).catch(() => null);
     return null;
@@ -1051,7 +1058,10 @@ export class Bot {
   async voteState(roundId: string) {
     const ps = (await this.participants(roundId)).filter((p) => p.status !== "no");
     const vs = await this.votes(roundId);
-    const t = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
+    const [rr] = await this.sql`select proposed_slots from rounds where id = ${roundId}`;
+    const keys = new Set(((rr?.proposed_slots ?? []) as Slot[]).map(slotKey));
+    // голос за время считается, только если этот вариант есть в текущей сводке
+    const t = new Set(vs.filter((v) => v.kind === "time" && keys.has(v.option)).map((v) => v.user_id));
     const pl = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
     const active = ps.length;
     const votedTime = ps.filter((p) => t.has(p.user_id)).length;
@@ -1061,8 +1071,7 @@ export class Bot {
   async autoFinalize(roundId: string, from: unknown) {
     const st = await this.voteState(roundId);
     if (!st.all) return false;
-    await this.finalizeByVotes(roundId, from);
-    return true;
+    return await this.finalizeByVotes(roundId, from);
   }
   /** Победитель — вариант с наибольшим числом голосов; при равенстве — тот, что выше в сводке. */
   // deno-lint-ignore no-explicit-any
@@ -1072,7 +1081,7 @@ export class Bot {
     const vs = await this.votes(r.id);
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
     const slot = [...slots].map((s, i) => ({ s, i, n: vt.get(slotKey(s))?.length ?? 0 })).sort((a, b) => b.n - a.n || a.i - b.i)[0];
-    if (!slot || !slot.n) return;
+    if (!slot || !slot.n) return false;
     const place = r.place ?? {};
     const order: string[] = [...(place.ranked ?? []).map(String), "none"];
     const top = [...vpl.entries()].sort((a, b) => b[1].length - a[1].length || (order.indexOf(a[0]) + 999) % 999 - (order.indexOf(b[0]) + 999) % 999)[0];
@@ -1083,7 +1092,8 @@ export class Bot {
     const st = await this.voteState(r.id);
     place.decided = st.all ? `Решили голосованием: проголосовали все ${st.active}.` : `Назначено по голосам: ${st.votedTime} из ${st.active}${from ? ` · нажал(а) ${nameOf(from)}` : ""}.`;
     await this.sql`update rounds set picked_slot = ${this.sql.json(slot.s)}, place = ${this.sql.json(place)} where id = ${r.id}`;
-    return this.finalize(r.id, from);
+    await this.finalize(r.id, from);
+    return true;
   }
   /** Пересобрать назначенную встречу: голоса сохраняются, их можно поменять. */
   // deno-lint-ignore no-explicit-any
@@ -1153,6 +1163,7 @@ export class Bot {
     await this.cleanup(m.chat_id, r.id);
     await this.sql`delete from chat_log where round_id = ${r.id}`;
     const [fresh] = await this.sql`select * from rounds where id = ${r.id}`;
+    if (this.env.google) fresh.place = { ...(fresh.place ?? {}), gcal_sig: await linkSig(this.env.webhookSecret, r.id) };
     const card = await this.send(m.chat_id, await this.cardText(r.id), this.cardKb(fresh));
     fresh.place = { ...(fresh.place ?? {}), card_id: card.message_id };
     await this.sql`update rounds set place = ${this.sql.json(fresh.place)} where id = ${r.id}`;
@@ -1172,17 +1183,42 @@ export class Bot {
       (place.chosen && place.chosen !== "none" ? `📍 <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` · <a href="${place.chosen_url}">маршрут</a>` : ""}\n` : "") +
       (going.length ? `👥 ${going.join(", ")}${maybe.length ? ` <i>+ под вопросом: ${maybe.join(", ")}</i>` : ""}\n` : "") +
       (r.place?.decided ? `<i>${esc(r.place.decided)}</i>\n` : "") +
+      (await this.calendarLine(r)) +
       `\n<i>${r.day_reminder === "off" ? "Напоминание отключено" : `Напомню ${day}`}.${m.recurrence === "weekly" ? " Следующую неделю запланирую автоматически." : ""}</i>`;
   }
   // deno-lint-ignore no-explicit-any
   cardKb(r: any) {
     const mk = (on: boolean, t: string) => (on ? "✓ " : "") + t;
-    return this.kb([
+    const kb = this.kb([
       [[mk(r.day_reminder === "morning", "🔔 Утром"), `rd:${r.id}:morning`], [mk(r.day_reminder === "day_before", "За день"), `rd:${r.id}:day_before`],
        [mk(r.day_reminder === "2h", "За 2 ч"), `rd:${r.id}:2h`], [mk(r.day_reminder === "off", "Не надо"), `rd:${r.id}:off`]],
       [[r.next_round_at ? "✓ 🔁 Повторять каждую неделю" : "🔁 Повторять каждую неделю", `rw:${r.id}`]],
       [["✏️ Изменить время или место", `ed:${r.id}`]],
     ]);
+    if (this.env.google && this.env.functionUrl && r.place?.gcal_sig) {
+      kb.reply_markup.inline_keyboard.splice(1, 0, [{ text: "📅 В Google Календарь", url: `${this.env.functionUrl}/gcal?r=${r.id}&s=${r.place.gcal_sig}` } as never]);
+    }
+    return kb;
+  }
+  /** Строка в карточке: у кого встреча уже в Google Календаре; если встречу пересобрали — просим обновить. */
+  // deno-lint-ignore no-explicit-any
+  async calendarLine(r: any) {
+    if (!this.env.google) return "";
+    const rows: { name: string; stale: boolean }[] = await this.sql`select name, created_at < ${r.confirmed_at ?? r.created_at} as stale
+      from calendar_events where round_id = ${r.id} order by created_at`;
+    if (!rows.length) return "";
+    const fresh = rows.filter((x) => !x.stale).map((x) => esc(x.name)), stale = rows.filter((x) => x.stale).map((x) => esc(x.name));
+    return (fresh.length ? `📅 В Google Календаре у: ${fresh.join(", ")}\n` : "") +
+      (stale.length ? `📅 <i>${stale.join(", ")}: время поменялось — нажмите «В Google Календарь» ещё раз, событие обновится</i>\n` : "");
+  }
+  /** После добавления в календарь обновляем карточку в чате. */
+  async refreshCard(roundId: string) {
+    const { r, m } = await this.roundCtx(roundId);
+    if (r.status === "confirmed" && r.place?.card_id) await this.edit(m.chat_id, r.place.card_id, await this.cardText(r.id), this.cardKb(r));
+  }
+  calendarDeps(): CalendarDeps {
+    return { sql: this.sql, secret: this.env.webhookSecret, functionUrl: this.env.functionUrl ?? "", google: this.env.google!, now: () => this.now(),
+      onAdded: (id) => this.refreshCard(id) };
   }
 
   // deno-lint-ignore no-explicit-any
@@ -1397,6 +1433,14 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
     if (body.startsWith("%5B")) body = decodeURIComponent(body.replace(/\+/g, " "));
     const items = JSON.parse(body.trim());
     return json({ ok: true, ...(await bot.importVenues(items)) });
+  }
+
+  // Google Calendar: кнопка из карточки → вход через Google → событие → страница результата
+  if (path.endsWith("/gcal/callback") && bot.env.google) return await gcalCallback(bot.calendarDeps(), url);
+  if (path.endsWith("/gcal") && bot.env.google) return await gcalStart(bot.calendarDeps(), url);
+  if (path.endsWith("/calendar-log")) {
+    if (!bot.env.google) return json({ error: "calendar integration is off" }, 404);
+    return json({ note: "Журнал интеграции с Google Calendar. Без личных данных: аккаунт — 6 символов хэша.", rows: await calendarLog(bot.calendarDeps(), url.searchParams.get("test") === "1") });
   }
 
   if (path.endsWith("/metrics")) {

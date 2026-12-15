@@ -31,6 +31,10 @@ const bot = new Bot({
     dashboardUrl: env("DASHBOARD_URL") || undefined,
     placesUrl: env("PLACES_URL") || "https://anya1219712-arch.github.io/sobralis-bot/places.html",
     remindAfterHours: Number(env("REMIND_AFTER_HOURS") || 12),
+    google: env("GOOGLE_CLIENT_ID") && env("GOOGLE_CLIENT_SECRET")
+      ? { clientId: env("GOOGLE_CLIENT_ID"), clientSecret: env("GOOGLE_CLIENT_SECRET"),
+          resultUrl: env("CALENDAR_RESULT_URL") || "https://anya1219712-arch.github.io/sobralis-bot/calendar.html" }
+      : null,
     llm: env("LLM_API_KEY") ? { apiKey: env("LLM_API_KEY"), baseUrl: env("LLM_BASE_URL") || undefined, model: env("LLM_MODEL") || undefined } : null,
   },
 });
