@@ -819,6 +819,19 @@ var Bot = class {
       else if (chatId) await this.sendTemp(chatId, null, userMsg, u.message ? { reply_to_message_id: u.message.message_id } : {}).catch(() => null);
     }
   }
+  /** Ближайшая назначенная встреча чата */
+  async upcoming(chatId) {
+    const [r] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
+      where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`;
+    return r ?? null;
+  }
+  /** Что ответить, если планирования сейчас нет: напомнить о назначенной встрече, если она есть */
+  async noActive(chatId) {
+    const up = await this.upcoming(chatId);
+    if (!up) return "\u0421\u0435\u0439\u0447\u0430\u0441 \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u0443\u0435\u0442\u0441\u044F. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435";
+    const { m } = await this.roundCtx(up.id);
+    return `\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \xAB${m.title}\xBB \u0443\u0436\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430: ${slotText(ws(up), up.confirmed_slot, true)}. \u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u2014 /status. \u041D\u043E\u0432\u043E\u0435 \u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435`;
+  }
   /** Текущее планирование в чате (если есть) */
   async activeRound(chatId) {
     const [r] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
@@ -924,18 +937,22 @@ var Bot = class {
       }
       case "places": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        if (!r) throw new UserError(await this.noActive(chatId));
         return this.showCarousel(r.id, 0, null);
       }
       case "remind": {
         const r = await this.activeRound(chatId) ?? (await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
           where m.chat_id = ${chatId} and r.status = 'confirmed' and r.event_at > ${this.now()} order by r.event_at limit 1`)[0];
-        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        if (!r) throw new UserError(await this.noActive(chatId));
         return this.sendTemp(chatId, r.id, this.remindText(r), this.remindKb(r));
       }
       case "status": {
         const r = await this.activeRound(chatId);
-        if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+        if (!r) {
+          const up = await this.upcoming(chatId);
+          if (up) return this.send(chatId, await this.cardText(up.id), this.cardKb(up));
+          throw new UserError(await this.noActive(chatId));
+        }
         const { m } = await this.roundCtx(r.id);
         const ps = await this.participants(r.id);
         const [{ n }] = await this.sql`select count(*)::int as n from chat_log where round_id = ${r.id}`;
@@ -1067,7 +1084,7 @@ ${this.peopleLine(await this.participants(r.id))}
   // deno-lint-ignore no-explicit-any
   async collect(chatId, from) {
     const r = await this.activeRound(chatId);
-    if (!r) throw new UserError("\u0410\u043A\u0442\u0438\u0432\u043D\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u043D\u0435\u0442. \u041D\u0430\u0447\u0430\u0442\u044C: /plan \u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435");
+    if (!r) throw new UserError(await this.noActive(chatId));
     const { m } = await this.roundCtx(r.id);
     const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
     if (!ps.length) throw new UserError("\u0412 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0442\u043C\u0435\u0442\u043E\u043A \u2014 \u0441\u0432\u043E\u0434\u043A\u0443 \u0441\u043E\u0431\u0435\u0440\u0443 \u043F\u043E\u0441\u043B\u0435 \u043D\u0438\u0445.");
