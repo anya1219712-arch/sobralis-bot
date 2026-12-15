@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Собрались — Google Календарь</title>
+<link rel="icon" href="avatar.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#0f0d0b; --s1:#171410; --s2:#1e1a15; --ink:#f5efe6; --mut:#a39888; --dim:#6f665a; --line:rgba(245,239,230,.09); --acc:#e9a23b; --ok:#7fc29b; --err:#e07a5f; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--ink); font:15px/1.55 Inter, system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+  .wrap { max-width:760px; margin:0 auto; padding:48px 24px 64px; }
+  .brand { display:flex; align-items:center; gap:12px; font-weight:600; margin-bottom:48px; }
+  .brand img { width:34px; height:34px; border-radius:9px; object-fit:cover; }
+  .eyebrow { font-size:12px; letter-spacing:.16em; text-transform:uppercase; font-weight:600; color:var(--acc); }
+  .eyebrow.ok { color:var(--ok); } .eyebrow.err { color:var(--err); }
+  h1 { font-family:Fraunces, Georgia, serif; font-weight:500; font-size:clamp(32px,5vw,46px); line-height:1.08; margin:12px 0 14px; }
+  .lead { color:#d9cfc2; font-size:17px; margin:0 0 28px; }
+  .card { background:var(--s1); border:1px solid var(--line); border-radius:18px; padding:22px 24px; margin-bottom:24px; }
+  .row { display:flex; gap:18px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row span { width:110px; flex:none; color:var(--dim); font-size:13px; padding-top:2px; }
+  .row b { font-weight:500; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; }
+  .btn { display:inline-flex; align-items:center; padding:13px 22px; border-radius:12px; font-weight:600; font-size:14px; text-decoration:none; color:var(--ink); border:1px solid var(--line); background:var(--s1); }
+  .btn.pri { background:var(--ink); color:#15120e; border-color:var(--ink); }
+  .note { color:var(--dim); font-size:13px; margin-top:28px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--dim); font-weight:500; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.ok { color:var(--ok); } td.error { color:var(--err); }
+  code { font:12px ui-monospace, Menlo, monospace; color:var(--mut); }
+  .wide { max-width:1100px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+  const FN = "https://pxcfbrapcresnbbvltqr.supabase.co/functions/v1/sobralis";
+  const q = new URLSearchParams(location.search);
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" })[c]);
+  const app = document.getElementById("app");
+  const brand = `<div class="brand"><img src="avatar.jpg" alt="">Собрались</div>`;
+  const when = (iso) => { if (!iso) return ""; const d = new Date(iso);
+    return d.toLocaleString("ru-RU", { timeZone: "Europe/Moscow", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) + " (Мск)"; };
+  const safe = (u, host) => { try { const x = new URL(u); return x.protocol === "https:" && x.hostname.endsWith(host) ? x.href : null; } catch { return null; } };
+
+  if (q.get("log")) {
+    app.classList.add("wide");
+    app.innerHTML = `${brand}<div class="eyebrow">Журнал интеграции</div><h1>Google Календарь · попытки</h1>
+      <p class="lead">Каждое нажатие кнопки «📅 В Google Календарь»: шаг, результат, ID события или текст ошибки. Без личных данных — аккаунт показан шестью символами хэша.</p>
+      <div class="card" style="overflow-x:auto"><div id="t">Загружаю…</div></div>
+      <div class="cta"><a class="btn" href="?log=1${q.get("test") ? "" : "&test=1"}">${q.get("test") ? "Только реальные встречи" : "Показать вместе с учебными (/testmode)"}</a></div>`;
+    fetch(`${FN}/calendar-log${q.get("test") ? "?test=1" : ""}`).then((r) => r.json()).then((j) => {
+      const STEP = { start: "нажата кнопка", auth: "вход в Google", callback: "возврат из Google", insert: "создание события", inserted: "событие создано", existing: "повтор: то же событие", updated: "событие обновлено", restored: "событие восстановлено" };
+      document.getElementById("t").innerHTML = (j.rows || []).length ? `<table><tr><th>Время (Мск)</th><th>Встреча</th><th>Шаг</th><th>Статус</th><th>ID события</th><th>Аккаунт</th><th>мс</th><th>Ошибка</th></tr>${
+        j.rows.map((x) => `<tr><td>${esc(x.at_msk)}${x.is_test ? " <code>учебная</code>" : ""}</td><td><code>${esc(x.meeting ?? "—")}</code></td><td>${esc(STEP[x.step] ?? x.step)}</td>
+          <td class="${esc(x.status)}">${x.status === "ok" ? "успех" : "ошибка"}</td><td><code>${esc(x.event_id ?? "")}</code></td><td><code>${esc(x.account ?? "")}</code></td><td>${esc(x.ms ?? "")}</td><td>${esc(x.error ?? "")}</td></tr>`).join("")}</table>`
+        : "Пока пусто.";
+    }).catch(() => { document.getElementById("t").textContent = "Не удалось загрузить журнал."; });
+  } else {
+    const status = q.get("status");
+    const link = safe(q.get("link"), "google.com");
+    const retry = safe(q.get("retry"), "supabase.co");
+    const details = `<div class="card">
+        ${q.get("title") ? `<div class="row"><span>Встреча</span><b>${esc(q.get("title"))}</b></div>` : ""}
+        ${q.get("when") ? `<div class="row"><span>Когда</span><b>${esc(when(q.get("when")))}</b></div>` : ""}
+        ${q.get("place") ? `<div class="row"><span>Где</span><b>${esc(q.get("place"))}</b></div>` : ""}
+        ${q.get("id") ? `<div class="row"><span>ID события</span><code>${esc(q.get("id"))}…</code></div>` : ""}
+      </div>`;
+    if (status === "ok" || status === "existing") {
+      app.innerHTML = `${brand}<div class="eyebrow ok">${status === "ok" ? "Готово" : "Уже в календаре"}</div>
+        <h1>${status === "ok" ? "Встреча в вашем Google Календаре" : "Эта встреча уже есть в вашем календаре"}</h1>
+        <p class="lead">${status === "ok" ? "Событие создано с датой, временем по Москве и местом. Напоминание придёт по настройкам вашего календаря." : "Повторное нажатие не создаёт дубль — открываем то же событие."}</p>
+        ${details}
+        <div class="cta">${link ? `<a class="btn pri" href="${link}" target="_blank" rel="noopener">Открыть событие</a>` : ""}<a class="btn" href="https://t.me/sobralis_meet_bot">Вернуться в Telegram</a></div>
+        <p class="note">Бот запрашивает доступ только к событиям календаря и не хранит токены. <a href="?log=1" style="color:inherit">Журнал интеграции</a></p>`;
+    } else {
+      app.innerHTML = `${brand}<div class="eyebrow err">Событие не создано</div>
+        <h1>Не получилось добавить встречу</h1>
+        <p class="lead">${esc(q.get("reason") || "Что-то пошло не так.")}</p>
+        ${q.get("title") ? details : ""}
+        <div class="cta">${retry ? `<a class="btn pri" href="${retry}">Повторить</a>` : ""}<a class="btn" href="https://t.me/sobralis_meet_bot">Вернуться в Telegram</a></div>
+        <p class="note">Попытка записана в <a href="?log=1" style="color:inherit">журнал интеграции</a>. Повтор не создаст дубль: у события постоянный ID.</p>`;
+    }
+  }
+</script>
+</body>
+</html>
