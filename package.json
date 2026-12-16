@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx test/phrases.test.ts && tsx test/parser.test.ts && tsx test/flow.test.ts",
+    "test": "node --import tsx test/phrases.test.ts && node --import tsx test/parser.test.ts && node --import tsx test/flow.test.ts",
     "bundle": "node scripts/bundle.mjs"
   },
   "keywords": [],
