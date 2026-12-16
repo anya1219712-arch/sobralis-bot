@@ -27,6 +27,7 @@ const bot = new Bot({
   tg,
   env: {
     webhookSecret: env("WEBHOOK_SECRET"),
+    bookingEnabled: env("BOOKING_ENABLED") === "true",
     functionUrl: `${env("SUPABASE_URL")}/functions/v1/sobralis`,
     fileBase: `https://api.telegram.org/file/bot${token}`,
     dashboardUrl: env("DASHBOARD_URL") || undefined,
