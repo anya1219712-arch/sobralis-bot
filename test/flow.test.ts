@@ -471,6 +471,38 @@ globalThis.fetch = realFetch;
   await sql`delete from meetings where chat_id = ${G2.id}`;
 }
 
+// 11г. Первый запуск без команд: приветствие с кнопкой, «Как назовём встречу?», подсказка на фразу о встрече
+{
+  const G4 = { id: -1004, type: "supergroup", title: "Новый чат" };
+  const say4 = (u: any, text: string, extra: any = {}) => bot.handleUpdate({ message: { message_id: ++umid, chat: G4, from: u, text, ...extra } });
+  const press4 = (u: any, data: string, msg = 1, text = "") => bot.handleUpdate({ callback_query: { id: "cb" + Math.random(), from: u, data, message: { message_id: msg, chat: G4, text } } });
+  await bot.handleUpdate({ message: { message_id: ++umid, chat: G4, from: U.ann, new_chat_members: [{ id: 999 }] } });
+  const w = last();
+  check("первый запуск: бот здоровается постоянным сообщением с кнопкой «Запланировать встречу»",
+    /Запланировать встречу/.test(plain(w.text)) && w.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === "np:start") &&
+    !(await sql`select 1 from sessions where key like 'del:%' and data::text like ${"%" + w.message_id + "%"}`).length, w);
+  await say4(U.tai, "/testmode");
+  const n0 = out.length;
+  await say4(U.tai, "Я хочу запланировать свидание с самой собой");
+  const hint = last();
+  check("фраза о встрече без команды: бот один раз подсказывает, как начать", out.length > n0 && /договориться о встрече/.test(plain(hint.text)) &&
+    hint.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === "np:start"), hint);
+  const n1 = out.length;
+  await say4(U.ali, "давайте встретимся в пятницу");
+  check("подсказка не повторяется чаще раза в 6 часов", !out.slice(n1).some((o) => o.method === "sendMessage"));
+  await say4(U.ali, "как дела у всех?");
+  check("обычная переписка без планирования — бот молчит", !out.slice(n1).some((o) => o.method === "sendMessage"));
+  await press4(U.tai, "np:start", hint.message_id ?? 1, plain(hint.text));
+  const ask = last();
+  check("кнопка «Запланировать встречу» спрашивает название", /Как назовём встречу/.test(plain(ask.text)), ask);
+  const qid = (await sql`select data from sessions where key = ${"askplan:" + G4.id}`)[0].data.id;
+  await say4(U.tai, "Свидание с собой", { reply_to_message: { message_id: qid, from: { id: 999 } } });
+  const [m4] = await sql`select title from meetings where chat_id = ${G4.id}`;
+  check("ответ на вопрос о названии запускает планирование: опрос «Кто идёт?»", m4?.title === "Свидание с собой" && /Кто идёт на «Свидание с собой»/.test(last("sendPoll")?.question ?? ""), m4);
+  await say4(U.tai, "/stop");
+  await sql`delete from meetings where chat_id = ${G4.id}`;
+}
+
 // 12. /stop, ошибки, HTTP
 await say(U.ann, "/stop");
 check("/stop отменяет планирование и забывает переписку", (await sql`select status from rounds where id = ${r2.id}`)[0].status === "closed" && (await sql`select count(*)::int n from chat_log`)[0].n === 0);
