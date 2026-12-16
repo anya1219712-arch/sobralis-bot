@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { MENU_PROFILES, venueMenu, menuLines } from "../supabase/functions/sobralis/venue-menu.ts";
+import { MENU_PROFILES, venueMenu, menuLines, matchesCuisine, supportsCuisineFilter, selectedCuisine, isCuisineKey } from "../supabase/functions/sobralis/venue-menu.ts";
 
 let count = 0;
 function test(name: string, fn: () => void) { fn(); count++; console.log(`✅ меню: ${name}`); }
@@ -24,4 +24,13 @@ test("сводка не обещает цены и диетические гар
 test("данные не меняются при многократном обращении", () => { const before = JSON.stringify(MENU_PROFILES); for (let i=0;i<10;i++) menuLines(venueMenu({ name: "Surf Coffee" })); assert.equal(JSON.stringify(MENU_PROFILES), before); });
 test("результат не открывает запись каталога для изменения", () => { const v = venueMenu({ name: "Чихо" })!; v.cuisine="changed"; assert.equal(venueMenu({ name: "Чихо" })?.cuisine,"китайская"); });
 test("HTML экранируется", () => { const m={...venueMenu({name:"Чихо"})!,cuisine:'<script>&"',highlights:'<b>test</b>'};const t=menuLines(m);assert.doesNotMatch(t,/<script>|<b>test/);assert.match(t,/&lt;script&gt;&amp;&quot;/); });
-console.log(`\n${count} проверка меню: успешно`);
+test("фильтр скрыт у кофеен и в общей выдаче", () => { for (const kind of ["coffee", "", undefined, "top"]) assert.equal(supportsCuisineFilter(kind), false); });
+test("фильтр доступен ресторанам и барам с едой", () => { assert.ok(supportsCuisineFilter("restaurant")); assert.ok(supportsCuisineFilter("bar")); });
+test("Surf, Skuratov и Дринкит не получают национальную кухню", () => { for (const name of ["Surf Coffee", "Surf Coffee x Flow", "Skuratov Coffee", "Дринкит"]) assert.equal(matchesCuisine({name}, "italian"),false); });
+test("специализация Кофемании не становится выдуманной кухней", () => assert.deepEqual(venueMenu({name:"Кофемания"})?.cuisine_keys, []));
+test("итальянская и европейская кухня одного места", () => { assert.ok(matchesCuisine({name:"Вилла Паста"},"italian")); assert.ok(matchesCuisine({name:"Вилла Паста"},"european")); assert.equal(matchesCuisine({name:"Вилла Паста"},"chinese"),false); });
+test("неизвестный ресторан не попадает под выбранную кухню", () => assert.equal(matchesCuisine({name:"Неизвестный ресторан"},"italian"),false));
+test("устаревшая кухня игнорируется в кофейнях", () => assert.equal(selectedCuisine({kind:"coffee",cuisine:"italian"}),null));
+test("произвольные и служебные ключи отклоняются", () => { for (const key of ["constructor","__proto__","sushi",null,12]) assert.equal(isCuisineKey(key),false); });
+test("список кухонь результата защищён от изменения каталога", () => { const m=venueMenu({name:"Вилла Паста"})!;m.cuisine_keys.length=0;assert.deepEqual(venueMenu({name:"Вилла Паста"})?.cuisine_keys,["italian","european"]); });
+console.log(`\n${count} проверок меню и кухни: успешно`);
