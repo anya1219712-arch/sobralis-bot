@@ -168,7 +168,8 @@ function parseDays(clause, roundStartDow) {
   return [...new Set(found)].sort();
 }
 function parseAvailability(text, roundStartDow, roundStart) {
-  const s = preprocess(text, roundStart);
+  const noStation = text.replace(/(?:^|[\s,;.])(?:я\s+|еду\s+|поеду\s+)*(?:с|со|от)\s+(?:м\.?\s*|метро\s+)?[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+)?/g, " ");
+  const s = preprocess(noStation, roundStart);
   if (!s) return null;
   if (/^(не\s*смогу|не\s*могу|пас|без меня|не получится)\.?!?$/.test(s) || /(на этой неделе|всю неделю|эту неделю)\s*(не\s*мог|не\s*смог|занят|никак|пас)/.test(s) || /(не\s*смогу|не\s*могу|занят\S*)\s*(на этой неделе|всю неделю|эту неделю)/.test(s)) {
     return { days: {}, noneThisWeek: true };
@@ -1400,7 +1401,7 @@ ${det.join("\n\n")}</blockquote>`;
     ];
     const cur = steps.findIndex(([ok]) => !ok);
     const lines = steps.map(([ok, name, hint], i) => ok ? `\u2705 <s>${name}</s>` : i === cur ? `\u27A1\uFE0F <b>${name}</b> \u2014 ${hint}` : `\u25AB\uFE0F ${name}`);
-    const opt = bud?.v2 ? !place.goal ? "\u043F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \xAB\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438\xBB" + (bud.work ? "" : " \u0438 \xAB\u270F\uFE0F \u0411\u044E\u0434\u0436\u0435\u0442\xBB") : "" : !place.format && !place.price ? "\u043F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB" : "";
+    const opt = bud?.v2 ? [!place.goal && "\xAB\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438\xBB", !bud.work && !bud.any && "\xAB\u270F\uFE0F \u0411\u044E\u0434\u0436\u0435\u0442\xBB"].filter(Boolean).join(" \u0438 ").replace(/^(.+)$/, "\u043F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 $1") : !place.format && !place.price ? "\u043F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB" : "";
     return `<blockquote>${lines.join("\n")}${opt ? `
 <i>${opt}</i>` : ""}</blockquote>` + (cur < 0 ? `
 \u2705 <b>\u0412\u0441\u0451 \u0433\u043E\u0442\u043E\u0432\u043E \u2014 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443</b>` : "");
@@ -1636,7 +1637,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         const place = r.place ?? {};
         if (place.payer === "org") {
           if (from.id !== m.organizer_id) return this.answer(cb.id, `\u0411\u044E\u0434\u0436\u0435\u0442 \u044D\u0442\u043E\u0439 \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u0437\u0430\u0434\u0430\u0451\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440${m.organizer_name ? ` \u2014 ${m.organizer_name}` : ""}`, true);
-          return this.answer(cb.id, void 0, false, await this.budgetLink(r.id));
+          return this.openOrgBudget(cb.id, r.id, from.id, chatId);
         }
         await this.answer(cb.id);
         return this.sendTemp(chatId, r.id, this.budgetMenuText(), this.budgetMenuKb(r.id, place));
@@ -1652,7 +1653,8 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         if (place.payer === "org") {
           if (chatId === m.chat_id) await this.del(chatId, msgId);
           else await this.edit(chatId, msgId, await this.orgBudgetText(r.id), this.orgBudgetKb(r.id, place));
-          await this.answer(cb.id, void 0, false, chatId === m.chat_id ? await this.budgetLink(r.id) : void 0);
+          if (chatId === m.chat_id) await this.openOrgBudget(cb.id, r.id, from.id, chatId);
+          else await this.answer(cb.id);
           if (c === "go") return this.showCarousel(r.id, 0, null);
           return;
         }
@@ -2080,6 +2082,20 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     const [n] = await this.sql`select count(*)::int as n from budgets where round_id = ${r.id}`;
     return { v2, work: place.payer === "org", any: (n?.n ?? 0) > 0, org: place.org_budget ?? null };
   }
+  /** Бюджет мероприятия — организатору в личный чат. Сначала пишем ему сами (работает, если он уже запускал бота);
+   *  если нельзя — в группе короткая кнопка-ссылка без сумм (ссылка в ответе на кнопку открывается не во всех клиентах). */
+  async openOrgBudget(cbId, roundId, userId, groupChatId) {
+    const { r } = await this.roundCtx(roundId);
+    const dm = await this.send(userId, await this.orgBudgetText(roundId), this.orgBudgetKb(roundId, r.place ?? {})).catch(() => null);
+    if (dm?.message_id) return this.answer(cbId, "\u0411\u044E\u0434\u0436\u0435\u0442 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u2014 \u0432 \u043B\u0438\u0447\u043D\u043E\u043C \u0447\u0430\u0442\u0435 \u0441 \u0431\u043E\u0442\u043E\u043C. \u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u0435\u0433\u043E \u043D\u0435 \u0432\u0438\u0434\u044F\u0442.", true);
+    await this.answer(cbId);
+    return this.sendTemp(
+      groupChatId,
+      roundId,
+      "\u{1F465} \u0411\u044E\u0434\u0436\u0435\u0442 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u0437\u0430\u0434\u0430\u0451\u0442 \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u2014 \u0432 \u043B\u0438\u0447\u043D\u043E\u043C \u0447\u0430\u0442\u0435 \u0441 \u0431\u043E\u0442\u043E\u043C.",
+      { reply_markup: { inline_keyboard: [[{ text: "\u270F\uFE0F \u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043B\u0438\u0447\u043D\u044B\u0439 \u0447\u0430\u0442", url: await this.budgetLink(roundId) }]] } }
+    );
+  }
   /** Ссылка в личный чат с ботом: там организатор задаёт бюджет мероприятия, участники этого не видят */
   async budgetLink(roundId) {
     return `https://t.me/${(await this.getMe()).username}?start=bud_${roundId.replace(/-/g, "")}`;
@@ -2127,12 +2143,10 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
     ]);
   }
   quietBudgetText(beforePlaces, going = 0) {
-    return `\u270F\uFE0F <b>${beforePlaces ? "\u041F\u0435\u0440\u0435\u0434 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u043E\u0439 \u2014 \u043A\u0430\u043A\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u043D\u0430 \u0447\u0435\u043B\u043E\u0432\u0435\u043A\u0430 \u0432\u0430\u043C \u043A\u043E\u043C\u0444\u043E\u0440\u0442\u0435\u043D?" : "\u0412\u0430\u0448 \u043A\u043E\u043C\u0444\u043E\u0440\u0442\u043D\u044B\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u043D\u0430 \u0447\u0435\u043B\u043E\u0432\u0435\u043A\u0430"}</b>
-\u0412\u044B\u0431\u043E\u0440 \u0432\u0438\u0434\u0438\u0442\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u044B: \u0432 \u0447\u0430\u0442\u0435 \u043E\u043D \u043D\u0435 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F, \u0438 \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u0443\u0437\u043D\u0430\u0435\u0442, \u043A\u0442\u043E \u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0432\u044B\u0431\u0440\u0430\u043B. \u041F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430 \u0442\u0430\u043A, \u0447\u0442\u043E\u0431\u044B \u043F\u043E\u0434\u043E\u0448\u043B\u0438 \u0432\u0441\u0435\u043C.` + (going > 0 && going <= 3 ? `
+    return `\u270F\uFE0F <b>${beforePlaces ? "\u041F\u0435\u0440\u0435\u0434 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u043E\u0439: \u043A\u0430\u043A\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u043D\u0430 \u0447\u0435\u043B\u043E\u0432\u0435\u043A\u0430 \u0432\u0430\u043C \u043A\u043E\u043C\u0444\u043E\u0440\u0442\u0435\u043D?" : "\u0412\u0430\u0448 \u043A\u043E\u043C\u0444\u043E\u0440\u0442\u043D\u044B\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u043D\u0430 \u0447\u0435\u043B\u043E\u0432\u0435\u043A\u0430"}</b>
+<i>\u0412\u044B\u0431\u043E\u0440 \u0432\u0438\u0434\u0438\u0442\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u044B \u2014 \u0432 \u0447\u0430\u0442\u0435 \u043E\u043D \u043D\u0435 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F. \u041F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430, \u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u043F\u043E\u0434\u043E\u0439\u0434\u0443\u0442 \u0432\u0441\u0435\u043C.</i>` + (going > 0 && going <= 3 ? `
 
-<i>\u0412\u0430\u0441 \u043F\u043E\u043A\u0430 ${going} \u2014 \u0432 \u043C\u0430\u043B\u0435\u043D\u044C\u043A\u043E\u0439 \u043A\u043E\u043C\u043F\u0430\u043D\u0438\u0438 \u043F\u043E \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0435 \u0438\u043D\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u043D\u043E \u0434\u043E\u0433\u0430\u0434\u0430\u0442\u044C\u0441\u044F, \u0443 \u043A\u043E\u0433\u043E \u0431\u044E\u0434\u0436\u0435\u0442 \u0441\u043A\u0440\u043E\u043C\u043D\u0435\u0435. \u0415\u0441\u043B\u0438 \u043D\u0435 \u0445\u043E\u0447\u0435\u0442\u0441\u044F \u2014 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \xAB\u0411\u0435\u0437 \u0440\u0430\u0437\u043D\u0438\u0446\u044B\xBB.</i>` : "") + (beforePlaces ? `
-
-<i>\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \u0443\u0433\u043E\u0449\u0430\u0435\u0442 \u0432\u0441\u0435\u0445? \u0422\u043E\u0433\u0434\u0430 \u2014 \xAB\u041F\u043B\u0430\u0447\u0443 \u0437\u0430 \u0432\u0441\u0435\u0445\xBB: \u0441\u0443\u043C\u043C\u0443 \u0437\u0430\u0434\u0430\u0434\u0438\u0442\u0435 \u0432 \u043B\u0438\u0447\u043D\u043E\u043C \u0447\u0430\u0442\u0435, \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 \u0435\u0451 \u043D\u0435 \u0443\u0432\u0438\u0434\u044F\u0442.</i>` : "");
+<i>\u0412\u0430\u0441 \u043F\u043E\u043A\u0430 ${going} \u2014 \u043F\u043E \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0435 \u043C\u043E\u0433\u0443\u0442 \u0434\u043E\u0433\u0430\u0434\u0430\u0442\u044C\u0441\u044F, \u0447\u0435\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u0441\u043A\u0440\u043E\u043C\u043D\u0435\u0435. \u041D\u0435 \u0445\u043E\u0442\u0438\u0442\u0435 \u2014 \xAB\u0411\u0435\u0437 \u0440\u0430\u0437\u043D\u0438\u0446\u044B\xBB.</i>` : "");
   }
   quietBudgetKb(roundId, beforePlaces, hasPrev = false) {
     const go = beforePlaces ? ":go" : "";
