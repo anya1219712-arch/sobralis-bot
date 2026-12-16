@@ -28,6 +28,7 @@ const bot = new Bot({
   env: {
     webhookSecret: env("WEBHOOK_SECRET"),
     functionUrl: `${env("SUPABASE_URL")}/functions/v1/sobralis`,
+    fileBase: `https://api.telegram.org/file/bot${token}`,
     dashboardUrl: env("DASHBOARD_URL") || undefined,
     placesUrl: env("PLACES_URL") || "https://anya1219712-arch.github.io/sobralis-bot/places.html",
     remindAfterHours: Number(env("REMIND_AFTER_HOURS") || 12),

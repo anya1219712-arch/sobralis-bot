@@ -42,6 +42,8 @@ export interface Deps {
     buttonIcons?: boolean;     // премиум-эмодзи на кнопках (icon_custom_emoji_id)    // анимированные эмодзи (нужен Premium у владельца бота)
     placesUrl?: string;        // страница со всеми подборками мест
     google?: GoogleEnv | null; // интеграция с Google Calendar (ДЗ 3)
+    fileBase?: string;         // https://api.telegram.org/file/bot<token> — для превью набора иконок
+    emojiSet?: string;         // имя набора премиум-эмодзи (по умолчанию Weddywood_editor)
   };
 }
 
@@ -109,8 +111,14 @@ const BUTTON_ICONS: Record<string, string> = {
   "👍": "5820910678814235213", "➕": "5821042263727281841", "🔎": "5821216489075644810", "📋": "5906878465038096232",
   "✏️": "5821048615983912642", "🗓": "5906800373942719982", "📅": "5906800373942719982", "💬": "5820975760453671604", "✨": "5909151456220419904",
 };
+/** Эмодзи не из набора убираем: оформление только иконками набора (стрелки карусели и галочки — оставляем) */
+const ANY_EMOJI = /\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*\s?/gu;
+const KEEP_EMOJI = new Set(["◀️", "▶️", "◀", "▶", "▫️", "▫", "↗", "↗️", "©", "®", "™", "‼️", "⁉️"]);
+function dropForeign(s: string, allowed: Record<string, string>) {
+  return s.replace(ANY_EMOJI, (e) => { const k = e.trim(); return allowed[k] || allowed[k.replace(/\uFE0F/g, "")] || KEEP_EMOJI.has(k) ? e : ""; });
+}
 export function premiumize(html: string) {
-  return html.replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
+  return dropForeign(html, PREMIUM_EMOJI).replace(EMOJI_RE, (e) => `<tg-emoji emoji-id="${PREMIUM_EMOJI[e]}">${e}</tg-emoji>`);
 }
 
 export const slotKey = (s: { dow: number; start: number }) => `${s.dow}-${s.start}`;
@@ -166,7 +174,7 @@ export class Bot {
     const rows = o.reply_markup.inline_keyboard.map((row: any[]) => row.map((b) => {
       const m = String(b.text).match(/^(✓ )?(\S+)\s+([\s\S]+)$/);
       const id = m && BUTTON_ICONS[m[2]];
-      return id ? { ...b, text: (m![1] ?? "") + m![3], icon_custom_emoji_id: id } : b;
+      return id ? { ...b, text: (m![1] ?? "") + m![3], icon_custom_emoji_id: id } : { ...b, text: dropForeign(String(b.text), BUTTON_ICONS).trim() || b.text };
     }));
     return { ...o, reply_markup: { ...o.reply_markup, inline_keyboard: rows } };
   }
@@ -174,8 +182,8 @@ export class Bot {
     return this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, ...this.iconize(kb) })
       .catch(() => this.tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, ...kb }).catch(() => null));
   }
-  answer(cbId: string, text?: string, alert = false) {
-    return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert }).catch(() => null);
+  answer(cbId: string, text?: string, alert = false, url?: string) {
+    return this.tg("answerCallbackQuery", { callback_query_id: cbId, text, show_alert: alert, ...(url ? { url } : {}) }).catch(() => null);
   }
   // ---- чистый чат: служебные сообщения бота удаляются, когда больше не нужны ----
   async trash(chatId: number, roundId: string | null, messageId: number) {
@@ -293,6 +301,17 @@ export class Bot {
     const text: string = (msg.text ?? msg.caption ?? "").trim();
 
     if (chat.type === "private") {
+      const dl = text.match(/^\/start\s+bud_([0-9a-f]{32})$/i);
+      if (dl) { // организатор открыл личный чат по ссылке «бюджет мероприятия»
+        const h = dl[1].toLowerCase();
+        const rid = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+        const ctx = await this.roundCtx(rid).catch(() => null);
+        if (!ctx || ctx.r.status !== "collecting") return this.send(chat.id, "Эта встреча уже назначена или отменена.");
+        if (from.id !== ctx.m.organizer_id) return this.send(chat.id, "Бюджет этой встречи задаёт организатор.");
+        const place = ctx.r.place ?? {};
+        if (place.payer !== "org") { place.payer = "org"; await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${rid}`; await this.renderSummary(rid); }
+        return this.send(chat.id, await this.orgBudgetText(rid), this.orgBudgetKb(rid, place));
+      }
       return this.send(chat.id,
         `<b>Собрались</b> · сервис для групповых встреч\n` +
         `<i>Время и место — без длинной переписки.</i>\n\n` +
@@ -437,6 +456,16 @@ export class Bot {
         return this.sendTemp(chatId, null, c.budget_v2
           ? "💰 <b>Бюджет каждого участника — включён</b>\n<i>Новая версия: тихий личный бюджет на дружеских встречах, бюджет организатора на рабочих.</i>"
           : "💰 <b>Бюджет каждого участника — выключен</b>\n<i>Версия «до»: один общий бюджет на чат, его задаёт любой.</i>");
+      }
+      case "budget": { // бюджет: каждый за себя — меню; платит организатор — ссылка в личный чат только ему
+        const r = await this.activeRound(chatId);
+        if (!r) throw new UserError(await this.noActive(chatId));
+        const { m } = await this.roundCtx(r.id);
+        if ((r.place ?? {}).payer === "org") {
+          if (from.id !== m.organizer_id) throw new UserError("Этим занимается организатор встречи.");
+          return this.sendTemp(chatId, r.id, "Бюджет мероприятия — в личном чате с ботом.", { reply_markup: { inline_keyboard: [[{ text: "✏️ Открыть", url: await this.budgetLink(r.id) }]] } });
+        }
+        return this.sendTemp(chatId, r.id, this.budgetMenuText(), this.budgetMenuKb(r.id, r.place ?? {}));
       }
       case "nextweek": {
         const [c] = await this.sql`select is_test from chats where id = ${chatId}`;
@@ -699,21 +728,23 @@ export class Bot {
     const votedT = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
     const votedP = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
     const both = act.filter((p) => votedT.has(p.user_id) && votedP.has(p.user_id)).length;
-    const items: [boolean, string, string][] = [
+    const bare = (t: string) => bud?.v2 ? t.replace(/^\S+\s+/, "") : t;
+    const items = ([
       [act.length > 0, "Участники", act.length ? `${act.length} в опросе` : "отметьтесь в опросе «Кто идёт?» выше"],
       [slots.length > 0, "Дата и время", slots.length ? `${slots.length} ${plural(slots.length, "вариант", "варианта", "вариантов")}` : "напишите в чат, когда удобно, — например «чт после 19»"],
       [st > 0, "Откуда едут", st ? `${st} из ${act.length}` : "напишите в чат, с какого метро удобно ехать"],
-      [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe]].filter(Boolean).join(" · ") : "кнопка «🎯 Формат и бюджет»"],
-      bud?.v2 ? (bud.work
-        ? [bud.org != null, "Бюджет", bud.org != null ? `задал организатор: ${bud.org ? PRICE_HINT[bud.org] : "без ограничений"}` : "на рабочей встрече задаёт организатор — «🎯 Формат и бюджет»"]
-        : [bud.any, "Бюджет", bud.any ? "личные бюджеты учтены в подборке, суммы видит только бот" : "каждый может тихо отметить свой — «🎯 Формат и бюджет» → «✏️ Мой бюджет»"])
+      [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && bare(FORMATS[place.format]), place.vibe && bare(VIBES[place.vibe])].filter(Boolean).join(" · ") : (bud?.v2 ? "кнопка «⭐ Формат»" : "кнопка «🎯 Формат и бюджет»")],
+      bud?.v2 ? (bud.work ? null
+        : [bud.any, "Бюджет", bud.any ? "учтён в подборке, суммы видит только бот" : "каждый может тихо отметить свой — кнопка «✏️ Бюджет»"])
       : [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
       [act.length > 0 && both === act.length, "Голосование", `${both} из ${act.length} за время и место`],
-    ];
+    ] as ([boolean, string, string] | null)[]).filter((x): x is [boolean, string, string] => !!x);
     const next = !act.length ? "отметьтесь в опросе «Кто идёт?»"
       : !slots.length ? "напишите в чат, когда можете, и нажмите «🔄 Обновить»"
       : !st && !(place.mentioned ?? []).length ? "напишите в чат, с какого метро удобно, и нажмите «🔄 Обновить» — подберу места посередине"
-      : !place.format && !(bud?.v2 ? bud.any || bud.org != null : place.price) ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
+      : bud?.v2 ? (!place.format && !bud.work && !bud.any ? "уточните формат и бюджет — «⭐ Формат» и «✏️ Бюджет», или сразу голосуйте"
+        : !place.format ? "уточните формат — «⭐ Формат», или сразу голосуйте" : both < act.length ? "проголосуйте за время и место кнопками ниже" : "всё готово — назначаю встречу")
+      : !place.format && !place.price ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
       : both < act.length ? "проголосуйте за время и место кнопками ниже"
       : "всё готово — назначаю встречу";
     return `<b>Чек-лист</b>\n` + items.map(([ok, name, hint]) => `${ok ? "✅" : "▫️"} <b>${name}</b> — ${ok ? hint : `<i>${hint}</i>`}`).join("\n") +
@@ -731,8 +762,15 @@ export class Bot {
     if (!place.chosen) {
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
       void has;
-      rows.push([[`📍 Места`, `vc:${r.id}:0`], ["🎯 Формат и бюджет", `pd:${r.id}`]]);
-      rows.push([[`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]);
+      if ((await this.priceRule(r.id, place)).v2) {
+        rows.push([[`📍 Места`, `vc:${r.id}:0`], ["⭐ Формат", `pd:${r.id}`]]);
+        // если платит организатор — в группе про деньги ничего нет
+        rows.push(place.payer === "org" ? [[`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]
+          : [["✏️ Бюджет", `bm:${r.id}`], [`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]);
+      } else {
+        rows.push([[`📍 Места`, `vc:${r.id}:0`], ["🎯 Формат и бюджет", `pd:${r.id}`]]);
+        rows.push([[`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]);
+      }
     }
     if (r.status === "collecting" && (await this.voteState(r.id)).canFix) rows.push([["✅ Назначить по голосам", `fx:${r.id}`]]);
     rows.push([["🔄 Обновить", `co:${r.id}`], ["🔔 Напоминания", `rs:${r.id}`]]);
@@ -769,8 +807,8 @@ export class Bot {
     const all = await this.candidates(r.id, place);
     const rule = await this.priceRule(r.id, place);
     if (!all.length) throw new UserError(place.kind === "top" ? "Пока нет оценок от пользователей — рейтинг появится после первых встреч." :
-      rule.cap ? (place.format === "work" ? "Под бюджет мероприятия рядом ничего не нашлось. Организатор может изменить его в «🎯 Формат и бюджет»."
-        : "Под бюджеты участников рядом ничего не нашлось. Если готовы на большее — поменяйте свой бюджет: «🎯 Формат и бюджет» → «✏️ Мой бюджет», это видно только вам.")
+      rule.cap ? (place.payer === "org" ? "Рядом ничего не нашлось. Попробуйте другой тип места или «Место решим сами»."
+        : "Под бюджеты участников рядом ничего не нашлось. Если готовы на большее — поменяйте свой бюджет кнопкой «✏️ Бюджет», это видно только вам.")
       : place.price ? "В этом ценовом сегменте рядом ничего не нашлось — попробуйте другой бюджет." : "Подборка мест пока пуста.");
     const limit = Math.max(12, place.limit ?? 12);
     const ids = all.slice(0, limit);
@@ -801,7 +839,7 @@ export class Bot {
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
       [{ text: `👍 Голосую за это место${voters.length ? ` · ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }],
       Object.entries({ "": "Все", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `✓ ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
-      rule.v2 ? [{ text: place.format === "work" ? "👥 Бюджет мероприятия" : "✏️ Мой бюджет · видно только мне", callback_data: `bm:${r.id}` }]
+      rule.v2 ? (place.payer === "org" ? [] : [{ text: "✏️ Мой бюджет · видно только мне", callback_data: `bm:${r.id}` }])
         : Object.entries({ "": "Любой бюджет", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `✓ ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [{ text: place.kind === "top" ? "✓ ⭐ Топ наших пользователей" : "⭐ Топ наших пользователей", callback_data: `vk:${r.id}:top` },
        ...(more ? [{ text: `➕ Ещё ${Math.min(12, all.length - ids.length)}`, callback_data: `vm:${r.id}` }] : [])],
@@ -915,14 +953,8 @@ export class Bot {
         const car = await this.session(`car:${r.id}`);
         if (Number(b) === 0 && c !== "s" && msgId !== car?.id && r.status === "collecting" && (await this.priceRule(r.id, r.place ?? {})).v2) {
           const place = r.place ?? {};
-          if (place.format === "work") {
-            if (from.id === this.budgetOwner(r, m) && place.org_budget == null) {
-              await this.answer(cb.id);
-              return this.sendTemp(chatId, r.id, `👥 <b>Рабочая встреча</b>
-Обычно расходы на такие встречи берёт компания. Хотите задать бюджет на мероприятие? Подберу места под него.`,
-                this.kb([Object.entries(PRICES).map(([k]) => [BUDGET_LEVELS[k], `bo:${r.id}:${k}:go`] as [string, string]),
-                  [["Без ограничений", `bo:${r.id}:0:go`], ["Показать места", `vc:${r.id}:0:s`]]]));
-            }
+          if (place.payer === "org") {
+            // платит организатор — участников о деньгах не спрашиваем
           } else if (!(await this.sql`select 1 from budgets where round_id = ${r.id} and user_id = ${from.id}`).length && !(await this.session(`bskip:${r.id}:${from.id}`))) {
             await this.answer(cb.id);
             return this.sendTemp(chatId, r.id, this.quietBudgetText(true), this.quietBudgetKb(r.id, true));
@@ -931,14 +963,35 @@ export class Bot {
         await this.answer(cb.id);
         return this.showCarousel(r.id, Number(b), msgId === r.summary_message_id ? null : msgId);
       }
-      case "bm": { // меню бюджета: тихий личный (дружеские, тусовки) или бюджет организатора (рабочие)
-        await this.answer(cb.id);
+      case "bm": { // меню «Бюджет»: кто платит + тихий личный бюджет; если платит организатор — только ему, в личном чате
         const place = r.place ?? {};
-        if (place.format === "work") return this.sendTemp(chatId, r.id, this.orgBudgetText(r, m), this.formatKb(r.id, place, true));
-        return this.sendTemp(chatId, r.id, this.quietBudgetText(false), this.quietBudgetKb(r.id, false));
+        if (place.payer === "org") {
+          if (from.id !== m.organizer_id) return this.answer(cb.id, `Бюджет этой встречи задаёт организатор${m.organizer_name ? ` — ${m.organizer_name}` : ""}`, true);
+          return this.answer(cb.id, undefined, false, await this.budgetLink(r.id));
+        }
+        await this.answer(cb.id);
+        return this.sendTemp(chatId, r.id, this.budgetMenuText(), this.budgetMenuKb(r.id, place));
+      }
+      case "bp": { // кто платит: каждый за себя / организатор — решает только организатор встречи
+        if (from.id !== m.organizer_id) return this.answer(cb.id, `Кто платит — решает организатор встречи${m.organizer_name ? ` (${m.organizer_name})` : ""}`, true);
+        const place = r.place ?? {};
+        place.payer = b === "org" ? "org" : "each";
+        place.limit = 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.event("budget_payer", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { payer: place.payer } });
+        if (r.summary_message_id) await this.renderSummary(r.id);
+        if (place.payer === "org") {
+          if (chatId === m.chat_id) await this.del(chatId, msgId); // в группе про деньги больше ничего
+          else await this.edit(chatId, msgId, await this.orgBudgetText(r.id), this.orgBudgetKb(r.id, place));
+          return this.answer(cb.id, undefined, false, chatId === m.chat_id ? await this.budgetLink(r.id) : undefined);
+        }
+        await this.answer(cb.id, "Каждый за себя: участники тихо отмечают свой бюджет", chatId !== m.chat_id);
+        if (chatId !== m.chat_id) return this.edit(chatId, msgId, "Готово: каждый платит за себя. Участники отмечают свой бюджет тихо в чате встречи — кнопка «Мой бюджет» в сводке.");
+        return this.setMarkup(chatId, msgId, this.budgetMenuKb(r.id, place));
       }
       case "bq": { // тихий личный бюджет: bq:<round>:0..3[:go]
         if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?» — тогда учту ваш бюджет", true);
+        if ((r.place ?? {}).payer === "org") return this.answer(cb.id, "За эту встречу платит организатор — бюджет указывать не нужно", true);
         const lv = Math.max(0, Math.min(3, Number(b) || 0));
         await this.sql`insert into budgets (round_id, user_id, level, is_test, updated_at) values (${r.id}, ${from.id}, ${lv}, ${r.is_test}, ${this.now()})
           on conflict (round_id, user_id) do update set level = excluded.level, updated_at = excluded.updated_at`;
@@ -949,27 +1002,17 @@ export class Bot {
         if (c === "go") return this.showCarousel(r.id, 0, null);
         return;
       }
-      case "bo": { // бюджет рабочей встречи задаёт организатор: bo:<round>:0..3[:go]
+      case "bo": { // бюджет мероприятия на человека — только организатор, в личном чате с ботом
+        if (from.id !== m.organizer_id) return this.answer(cb.id, "Бюджет этой встречи задаёт организатор", true);
         const place = r.place ?? {};
-        const owner = this.budgetOwner(r, m);
-        if (from.id !== owner) {
-          return this.answer(cb.id, `Бюджет рабочей встречи задаёт организатор${place.budget_owner_name || m.organizer_name ? ` — ${place.budget_owner_name ?? m.organizer_name}` : ""}. Если организатор вы — нажмите «🤝 Организатор — я».`, true);
-        }
+        place.payer = "org";
         place.org_budget = Math.max(0, Math.min(3, Number(b) || 0));
         place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.event("budget_org", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { level: place.org_budget } });
-        await this.answer(cb.id, place.org_budget ? `Бюджет мероприятия: ${PRICE_HINT[place.org_budget]} на человека` : "Без ограничений по бюджету");
-        if (c === "go") { await this.del(chatId, msgId); if (r.summary_message_id) await this.renderSummary(r.id); return this.showCarousel(r.id, 0, null); }
-        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, true));
+        await this.answer(cb.id, place.org_budget ? `Бюджет мероприятия: ${BUDGET_LEVELS[place.org_budget]} на человека` : "Без ограничений по бюджету");
+        await this.edit(chatId, msgId, await this.orgBudgetText(r.id), this.orgBudgetKb(r.id, place));
         return this.renderSummary(r.id);
-      }
-      case "bw": { // «Организатор — я»
-        if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?»", true);
-        const place = r.place ?? {};
-        place.budget_owner = from.id; place.budget_owner_name = nameOf(from);
-        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
-        return this.answer(cb.id, "Готово: бюджет мероприятия теперь задаёте вы", true);
       }
       case "rv": { // оценка после встречи: rv:<round>:p|a:<1..5>
         const voted = (await this.votes(r.id)).some((v) => v.user_id === from.id);
@@ -1016,15 +1059,13 @@ export class Bot {
       case "pd": {
         await this.answer(cb.id);
         const place = r.place ?? {};
+        const v2 = (await this.priceRule(r.id, place)).v2;
         return this.sendTemp(chatId, r.id,
-          `🎯 <b>Формат, атмосфера и бюджет</b>\n` +
+          (v2 ? `⭐ <b>Формат и атмосфера</b>\n` : `🎯 <b>Формат, атмосфера и бюджет</b>\n`) +
           `<i>Отметьте кнопками, что вам ближе — сводка обновится сразу.</i>\n\n` +
-          `📍 <b>Откуда едете?</b> Напишите в чат, с какого метро удобно, например «я с Курской». Затем «🔄 Обновить сводку» — подберу места посередине.\n\n` +
-          ((await this.priceRule(r.id, place)).v2
-            ? (place.format === "work" ? this.orgBudgetText(r, m).replace(/^👥 <b>[^<]*<\/b>\n/, "👥 <b>Бюджет мероприятия</b> — ")
-              : `✏️ <b>Бюджет — тихо.</b> Нажмите «✏️ Мой бюджет»: выбор видите только вы, в чате он не появится. Подберу места под самый осторожный бюджет компании, не раскрывая, чей он.`)
-            : `💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`),
-          this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
+          `📍 <b>Откуда едете?</b> Напишите в чат, с какого метро удобно, например «я с Курской». Затем «🔄 Обновить сводку» — подберу места посередине.` +
+          (v2 ? "" : `\n\n💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`),
+          this.formatKb(r.id, place, v2));
       }
       case "pf": case "pv": {
         if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?»", true);
@@ -1293,10 +1334,10 @@ export class Bot {
     if (x && x.budget_v2 === false) return { v2: false, exact: place.price ?? null, cap: null };
     return { v2: true, exact: null, cap: await this.effectiveBudget(roundId, place) };
   }
-  /** Верхняя граница цены: рабочая встреча — бюджет организатора; иначе самый осторожный из личных бюджетов. null — без ограничения. */
+  /** Верхняя граница цены: платит организатор — бюджет мероприятия; каждый за себя — самый осторожный из личных бюджетов. null — без ограничения. */
   // deno-lint-ignore no-explicit-any
   async effectiveBudget(roundId: string, place: any): Promise<number | null> {
-    if (place.format === "work") return place.org_budget ? Number(place.org_budget) : null;
+    if (place.payer === "org") return place.org_budget ? Number(place.org_budget) : null;
     const [x] = await this.sql`select min(level) filter (where level > 0) as lv from budgets where round_id = ${roundId}`;
     return x?.lv ? Number(x.lv) : null;
   }
@@ -1305,21 +1346,49 @@ export class Bot {
     const place = r.place ?? {};
     const { v2 } = await this.priceRule(r.id, place);
     const [n] = await this.sql`select count(*)::int as n from budgets where round_id = ${r.id}`;
-    return { v2, work: place.format === "work", any: (n?.n ?? 0) > 0, org: place.org_budget ?? null };
+    return { v2, work: place.payer === "org", any: (n?.n ?? 0) > 0, org: place.org_budget ?? null };
+  }
+  /** Ссылка в личный чат с ботом: там организатор задаёт бюджет мероприятия, участники этого не видят */
+  async budgetLink(roundId: string) { return `https://t.me/${(await this.getMe()).username}?start=bud_${roundId.replace(/-/g, "")}`; }
+  budgetMenuText() {
+    return `✏️ <b>Бюджет на человека</b>\n<i>Кто платит — выбирает организатор встречи.</i>\n\n` +
+      `Каждый за себя: отметьте свой комфортный бюджет. Выбор видите только вы, в чате он не появится. Подберу места, которые подойдут всем.`;
   }
   // deno-lint-ignore no-explicit-any
-  budgetOwner(r: any, m: any): number { return Number(r.place?.budget_owner ?? m.organizer_id); }
-  // deno-lint-ignore no-explicit-any
-  orgBudgetText(r: any, m: any) {
+  budgetMenuKb(roundId: string, place: any) {
+    return this.kb([
+      [["✓ Каждый за себя", `bp:${roundId}:each`], ["Платит организатор", `bp:${roundId}:org`]],
+      [["— мой бюджет · видно только мне —", "noop"]],
+      [["до 1000 ₽", `bq:${roundId}:1`], ["до 2500 ₽", `bq:${roundId}:2`]],
+      [["от 2500 ₽", `bq:${roundId}:3`], ["Без разницы", `bq:${roundId}:0`]],
+    ]);
+    void place;
+  }
+  /** Личный чат организатора: бюджет мероприятия на человека и пересчёт на всех, кто идёт */
+  async orgBudgetText(roundId: string) {
+    const { r, m } = await this.roundCtx(roundId);
     const place = r.place ?? {};
-    const who = place.budget_owner_name ?? m.organizer_name;
-    return `👥 <b>Рабочая встреча</b>
-Обычно расходы берёт компания, поэтому бюджет на человека задаёт организатор${who ? ` (${esc(who)})` : ""}. ` +
-      `Сейчас: <b>${place.org_budget == null ? "не задан" : place.org_budget ? PRICE_HINT[place.org_budget] : "без ограничений"}</b>.`;
+    const going = (await this.participants(r.id)).filter((p) => p.status === "going").length;
+    const per: Record<number, number> = { 1: 1000, 2: 2500, 3: 2500 };
+    const lv = place.org_budget;
+    const now = lv == null ? "не задан" : lv === 0 ? "без ограничений" : `${BUDGET_LEVELS[lv]} на человека` +
+      (going ? ` · идут ${going} · ${lv === 3 ? "от" : "до"} ~${(per[lv] * going).toLocaleString("ru-RU")} ₽ на всех` : "");
+    return `👥 <b>Бюджет мероприятия · «${esc(m.title)}»</b>\n<i>Платит организатор. Участники в чате эту сумму не видят — в подборке будут только подходящие места.</i>\n\n` +
+      `Выберите бюджет на человека — я пересчитаю его на всех, кто идёт.\n\nСейчас: <b>${now}</b>`;
+  }
+  // deno-lint-ignore no-explicit-any
+  orgBudgetKb(roundId: string, place: any) {
+    const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
+    return this.kb([
+      [[mark(place.org_budget === 1, "до 1000 ₽ на человека"), `bo:${roundId}:1`]],
+      [[mark(place.org_budget === 2, "до 2500 ₽ на человека"), `bo:${roundId}:2`]],
+      [[mark(place.org_budget === 3, "от 2500 ₽ на человека"), `bo:${roundId}:3`]],
+      [[mark(place.org_budget === 0, "Без ограничений"), `bo:${roundId}:0`]],
+      [["Нет, каждый платит за себя", `bp:${roundId}:each`]],
+    ]);
   }
   quietBudgetText(beforePlaces: boolean) {
-    return `✏️ <b>${beforePlaces ? "Перед подборкой — какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>
-` +
+    return `✏️ <b>${beforePlaces ? "Перед подборкой — какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>\n` +
       `Выбор видите только вы: в чате он не появится, и никто не узнает, кто сколько выбрал. Подберу места так, чтобы подошли всем.`;
   }
   quietBudgetKb(roundId: string, beforePlaces: boolean) {
@@ -1331,18 +1400,16 @@ export class Bot {
     ]);
   }
 
-  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null; org_budget?: number | null }, v2 = false) {
+  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null }, v2 = false) {
     const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
-    const budgetRows: [string, string][][] = !v2 ? [Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`] as [string, string])]
-      : place.format === "work"
-        ? [Object.entries(PRICES).map(([k]) => [mark(String(place.org_budget ?? "") === k, BUDGET_LEVELS[k]), `bo:${roundId}:${k}`] as [string, string]),
-           [[mark(place.org_budget === 0, "Без ограничений"), `bo:${roundId}:0`], ["🤝 Организатор — я", `bw:${roundId}`]]]
-        : [[["✏️ Мой бюджет · видно только мне", `bm:${roundId}`]]];
+    const bare = (t: string) => v2 ? t.replace(/^\S+\s+/, "") : t; // в новой версии — без эмодзи не из набора
     return this.kb([
-      Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, t), `pf:${roundId}:${k}`] as [string, string]),
-      Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
-      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, t), `pv:${roundId}:${k}`] as [string, string]),
-      ...budgetRows,
+      ...(v2 ? [[["— формат —", "noop"]] as [string, string][]] : []),
+      Object.entries(FORMATS).map(([k, t]) => [mark(place.format === k, bare(t)), `pf:${roundId}:${k}`] as [string, string]),
+      ...(v2 ? [[["— атмосфера —", "noop"]] as [string, string][]] : []),
+      Object.entries(VIBES).slice(0, 2).map(([k, t]) => [mark(place.vibe === k, bare(t)), `pv:${roundId}:${k}`] as [string, string]),
+      Object.entries(VIBES).slice(2).map(([k, t]) => [mark(place.vibe === k, bare(t)), `pv:${roundId}:${k}`] as [string, string]),
+      ...(v2 ? [] : [Object.entries(PRICES).map(([k, t]) => [mark(String(place.price ?? "") === k, t), `pq:${roundId}:${k}`] as [string, string])]),
       [["🔄 Обновить сводку", `co:${roundId}`], ["📍 Смотреть места", `vc:${roundId}:0`]],
     ]);
   }
@@ -1647,6 +1714,23 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
   const key = url.searchParams.get("key");
 
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+
+  // набор премиум-эмодзи бота: чтобы подбирать иконки только из него (GET /emoji-set, превью — /emoji-file?f=…)
+  if (path.endsWith("/emoji-set")) {
+    const set = await bot.tg("getStickerSet", { name: url.searchParams.get("name") || bot.env.emojiSet || "Weddywood_editor" });
+    // deno-lint-ignore no-explicit-any
+    return json({ title: set.title, name: set.name, stickers: set.stickers.map((x: any) => ({
+      emoji: x.emoji, id: x.custom_emoji_id, kind: x.is_animated ? "tgs" : x.is_video ? "webm" : "webp",
+      thumb: (x.thumbnail?.file_id ?? x.file_id) && bot.env.functionUrl ? `${bot.env.functionUrl}/emoji-file?f=${encodeURIComponent(x.thumbnail?.file_id ?? x.file_id)}` : null,
+    })) });
+  }
+  if (path.endsWith("/emoji-file")) {
+    const f = url.searchParams.get("f") ?? "";
+    if (!bot.env.fileBase || !/^[\w-]{10,200}$/.test(f)) return json({ error: "bad" }, 400);
+    const info = await bot.tg("getFile", { file_id: f });
+    const r = await fetch(`${bot.env.fileBase}/${info.file_path}`);
+    return new Response(r.body, { headers: { "Content-Type": r.headers.get("content-type") ?? "image/webp", "Cache-Control": "public, max-age=86400", ...cors } });
+  }
 
   // загрузка мест с Яндекс Карт (собраны в браузере): POST /import?key=…, тело — JSON-массив
   if (path.endsWith("/import") && req.method === "POST") {
