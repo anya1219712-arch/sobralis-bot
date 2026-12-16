@@ -68,7 +68,7 @@ export function venueMenu(venue: MenuVenue): VenueMenu | null {
   // No invented dishes: every real card has a useful source link and an explicit unpublished state.
   if (venue.id != null || venue.category || venue.maps_url) {
     const source = typeof venue.maps_url === "string" && /^https:\/\//.test(venue.maps_url) ? venue.maps_url.split("?")[0].replace(/\/?$/, "/") + "menu/" : mapsMenuSearch(venue.name);
-    return { label: "Специализация", cuisine: "", highlights: "меню не опубликовано", cuisine_keys: [], cuisine_names: [], url: source, source_url: source,
+    return { label: "Специализация", cuisine: "", highlights: "краткое меню пока не добавлено", cuisine_keys: [], cuisine_names: [], url: source, source_url: source,
       checked_on: CATALOG_DATE, scope: "venue", status: "unpublished", kitchen: false };
   }
   return null;
@@ -95,4 +95,4 @@ export function menuLines(menu: VenueMenu | null): string {
   return (menu.cuisine ? `${menu.label}: <b>${escape(menu.cuisine)}</b>\n` : "") + `${prefix}: ${escape(menu.highlights)}\n`;
 }
 
-export const menuLinkLabel = (menu: VenueMenu) => menu.status === "unpublished" ? "Проверить меню" : menu.status === "not_food" ? "Карточка места" : menu.scope === "network" ? "Меню сети" : "Полное меню";
+export const menuLinkLabel = (menu: VenueMenu) => menu.status === "unpublished" ? "Проверить меню" : menu.status === "not_food" ? "Карточка места" : menu.scope === "network" ? "Меню сети" : "Открыть меню";
