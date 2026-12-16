@@ -56,6 +56,11 @@
   .seg button.on { background:var(--ink); color:#15120e; }
   .label { font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--dim); margin-right:-16px; }
   .count { margin-left:auto; color:var(--mut); font-size:13px; }
+  .cuisine-filter { display:flex; align-items:center; gap:12px; flex-wrap:wrap; width:100%; }
+  .cuisine-filter[hidden] { display:none; }
+  .cuisine-filter .label { margin:0; }
+  .cuisine-filter .seg { flex-wrap:wrap; }
+  .cuisine-note { color:var(--mut); font-size:12px; }
 
   /* grid */
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:22px; padding:36px 0 20px; }
@@ -119,6 +124,7 @@
   <span class="label">Тип</span><div class="seg" id="kinds"></div>
   <span class="label">Бюджет</span><div class="seg" id="prices"></div>
   <div class="count" id="count"></div>
+  <div class="cuisine-filter" id="cuisine-filter" hidden><span class="label">Кухня</span><div class="seg" id="cuisines"></div><span class="cuisine-note">Только места с проверенной кухней</span></div>
 </div></div>
 
 <main class="wrap">
@@ -130,9 +136,12 @@
   const API = "https://pxcfbrapcresnbbvltqr.supabase.co/functions/v1/sobralis/venues";
   const KINDS = { "": "Все", top: "Выбор пользователей", coffee: "Кофейни", restaurant: "Рестораны", bar: "Бары" };
   const PRICES = { "": "Любой", "1": "до 1 000 ₽", "2": "1 000–2 500 ₽", "3": "от 2 500 ₽" };
+  const CUISINES = { italian: "Итальянская", european: "Европейская", bbq: "Мясная / барбекю", georgian: "Грузинская", mexican: "Мексиканская", chinese: "Китайская" };
+  const cuisineKind = k => k === "restaurant" || k === "bar";
   const q = new URLSearchParams(location.search);
   const mid = q.get("lat") && q.get("lng") ? { lat: +q.get("lat"), lng: +q.get("lng") } : null;
   let kind = q.get("kind") || "", price = q.get("price") || "", shown = 24, all = [];
+  let cuisine = cuisineKind(kind) && Object.hasOwn(CUISINES, q.get("cuisine")) ? q.get("cuisine") : "";
   // «Бюджет каждого участника»: верхняя граница из бота (самый осторожный из личных бюджетов или бюджет организатора)
   const maxprice = Number(q.get("maxprice")) || 0;
   if (q.get("near")) { const n = document.getElementById("near"); n.hidden = false; n.innerHTML = `Подборка вокруг центра вашей встречи — <b>м. ${q.get("near").replace(/[<>&]/g, "")}</b>`; }
@@ -149,6 +158,15 @@
   }
   function render() {
     let list = all.filter((v) => (!kind || (kind === "top" ? v.rating_n > 0 : v.kind === kind)) && (!price || String(v.price_level) === price) && (!maxprice || v.price_level == null || v.price_level <= maxprice));
+    if (!cuisineKind(kind)) cuisine = "";
+    const available = Object.fromEntries(Object.entries(CUISINES).filter(([key]) => list.some(v => v.menu_info?.cuisine_keys?.includes(key))));
+    const cuisineBar = document.getElementById("cuisine-filter");
+    cuisineBar.hidden = !cuisineKind(kind) || (!cuisine && !Object.keys(available).length);
+    if (!cuisineBar.hidden) {
+      if (cuisine) available[cuisine] = CUISINES[cuisine];
+      seg("cuisines", { "": "Любая", ...available }, cuisine, key => cuisine = key);
+    }
+    if (cuisine) list = list.filter(v => v.menu_info?.cuisine_keys?.includes(cuisine));
     if (maxprice) list.sort((a, b) => (a.price_level == null) - (b.price_level == null));
     if (kind === "top") list.sort((a, b) => b.rating - a.rating || b.rating_n - a.rating_n);
     else if (mid) list.sort((a, b) => (a._km ?? 99) - (b._km ?? 99));
@@ -176,7 +194,7 @@
           ${v.moderation === "watch" ? `<div class="watch">На проверке: были жалобы участников</div>` : ""}
           <div class="links"><a href="${maps}" target="_blank" rel="noopener">Маршрут и меню</a>${v.menu_info && /^https:\/\//.test(v.menu_info.url) ? `<a href="${esc(v.menu_info.url)}" target="_blank" rel="noopener">${v.menu_info.scope === "network" ? "Меню сети" : "Полное меню"}</a>` : ""}${v.origin !== "yandex" ? `<a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}</a>` : ""}</div>
         </div></article>`;
-    }).join("") : `<div class="empty">${kind === "top" ? "Оценок пока нет — рейтинг соберётся из отзывов после первых встреч." : "Ничего не нашлось — попробуйте другой фильтр."}</div>`;
+    }).join("") : `<div class="empty">${kind === "top" ? "Оценок пока нет — рейтинг соберётся из отзывов после первых встреч." : cuisine ? "По этой кухне и бюджету мест не нашлось. Выберите «Любая» в фильтре кухни." : "Ничего не нашлось — попробуйте другой фильтр."}</div>`;
     const more = document.getElementById("more"); more.hidden = list.length <= shown; more.textContent = `Показать ещё · ${Math.min(24, list.length - shown)} из ${list.length - shown}`;
     seg("kinds", KINDS, kind, (k) => kind = k);
     seg("prices", PRICES, price, (k) => price = k);
