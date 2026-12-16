@@ -5,6 +5,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { Bot, handleRequest } from "../supabase/functions/sobralis/bot.ts";
 import { linkSig, b64url } from "../supabase/functions/sobralis/calendar.ts";
 import { runBookingChecks } from "./booking.checks.ts";
+import { runMenuChecks } from "./menu.checks.ts";
 
 const dir = "/tmp/sobralis-pg"; rmSync(dir, { recursive: true, force: true });
 const pg = new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: 54329, persistent: false,
@@ -673,6 +674,9 @@ check("метрики v3 считаются из таблиц", met.metrics.find
   met.metrics.find((x: any) => x.id === "place_rate").value === 100 && met.metrics.find((x: any) => x.id === "collects_per_meeting").value != null, met.metrics.map((x: any) => [x.id, x.value, x.n]));
 
 await runBookingChecks(sql, check);
+await runMenuChecks(sql, bot, out, check);
+
 console.log(`\n${ok} ок, ${fail} ошибок`);
 await sql.end(); await pg.stop();
 process.exit(fail ? 1 : 0);
+

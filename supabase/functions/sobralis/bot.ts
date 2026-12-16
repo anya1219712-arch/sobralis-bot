@@ -5,6 +5,8 @@
 // в Telegram (tg) и текущее время (now) ему передают снаружи. Поэтому его можно
 // прогонять в тестах на компьютере и запускать в Supabase Edge Functions.
 
+import { venueMenu, menuLines } from "./venue-menu.ts";
+
 import {
   parseAvailability, describe, describeDelta, findSlots, fmtTime, mergeIntervals, mergeParsed, isAdditive, looksLikeAvailability,
   DAY_FULL, DAY_SHORT, type Parsed, type Interval, type Slot,
@@ -1075,6 +1077,7 @@ export class Bot {
     const [rt] = await this.sql`select * from venue_ratings where venue_id = ${v.id}`;
     const fresh: { name: string; comment: string; summary: string | null; created_at: Date }[] =
       await this.sql`select name, comment, summary, created_at from reviews where venue_id = ${v.id} and comment is not null and not is_test order by created_at desc limit 3`;
+    const menu = venueMenu(v);
     const text = `📍 <b>${esc(v.name)}</b>${v.category || v.kind ? ` · <i>${esc(v.category ?? KIND_ONE[v.kind] ?? "")}</i>` : ""}\nм. ${esc(v.metro)}${v.address ? `, ${esc(v.address)}` : ""}` +
       (km != null && place.center ? ` · <i>~${String(km).replace(".", ",")} км от центра встречи</i>` : "") + `\n` +
       (by ? `💬 <i>Предложил(а) в чате: ${esc(by)}</i>\n` : "") +
@@ -1086,10 +1089,11 @@ export class Bot {
       (!rule.v2 && (v.avg_check || v.ya_rating) ? `${v.avg_check ? `💰 ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " · " : ""}${v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
       (rt?.n ? `⭐ <b>${String(rt.place).replace(".", ",")}</b> из 5 · ${rt.n} ${plural(rt.n, "оценка", "оценки", "оценок")} наших пользователей${rt.vibe ? ` · атмосфера ${String(rt.vibe).replace(".", ",")}` : ""}\n` : "") +
       (v.moderation === "watch" ? `⚠️ <i>На проверке: были жалобы от пользователей</i>\n` : "") +
+      menuLines(menu) +
       `<blockquote>${esc(v.description)}</blockquote>\n` +
       (fresh.length ? `<blockquote expandable><b>Отзывы</b>\n${fresh.map((x) => `«${esc((x.summary || x.comment).slice(0, 160))}» — ${esc(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>\n` : "") +
       `${[v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" · ")}\n\n` +
-      `<a href="${yandexMapsUrl(v)}">Маршрут</a>` + (rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` · <a href="${esc(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">Меню на Картах</a>` : "") + (v.origin === "yandex" ? "" : ` · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
+      `<a href="${yandexMapsUrl(v)}">Маршрут</a>` + (menu ? ` · <a href="${esc(menu.url)}">${menu.scope === "network" ? "Меню сети" : "Полное меню"}</a>` : (rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` · <a href="${esc(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">Меню на Картах</a>` : "")) + (v.origin === "yandex" ? "" : ` · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
     const more = all.length > ids.length;
     const fullUrl = this.env.placesUrl ? this.placesLink(place, rule.cap) : null;
     const kb = { reply_markup: { inline_keyboard: [
@@ -2169,7 +2173,7 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
         (select coalesce(json_agg(x), '[]') from (select coalesce(summary, left(comment, 140)) as text, name, created_at::date::text as date from reviews
           where venue_id = v.id and comment is not null and not is_test order by created_at desc limit 3) x) as reviews
       from venues v left join venue_ratings vr on vr.venue_id = v.id where v.is_active order by v.name`;
-    return json(rows);
+    return json(rows.map((v: { name: string }) => ({ ...v, menu_info: venueMenu(v) })));
   }
   if (path.endsWith("/tick")) {
     if (key !== bot.env.webhookSecret) return json({ error: "forbidden" }, 403);
@@ -2203,3 +2207,4 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
   }
   return json({ ok: true, name: "Собрались", endpoints: ["/metrics", "/venues", "/setup?key=…", "/tick?key=…"] });
 }
+
