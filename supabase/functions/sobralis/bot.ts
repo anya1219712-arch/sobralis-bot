@@ -14,7 +14,6 @@ import {
   FORMATS, VIBES, GOALS, type Station, type Venue, type Ranked,
   KINDS, PRICES, PRICE_HINT, priceLevel,
 } from "./places.ts";
-import { bookingLine, handleBooking } from "./booking.ts";
 const KIND_ONE: Record<string, string> = { coffee: "кофейня", restaurant: "ресторан", bar: "бар" };
 
 // deno-lint-ignore no-explicit-any
@@ -33,7 +32,6 @@ export interface Deps {
   now?: () => Date;
   env: {
     webhookSecret: string;
-    bookingEnabled?: boolean; // Виноградова Алина: включать после 016_booking.sql
     functionUrl?: string;      // https://<project>.supabase.co/functions/v1/sobralis
     dashboardUrl?: string;     // ссылка на панель метрик
     remindAfterHours?: number; // через сколько часов напоминать (по умолчанию 12)
@@ -1173,7 +1171,7 @@ export class Bot {
   // ---------- кнопки ----------
 
   // deno-lint-ignore no-explicit-any
-  async onCallback(cb: any): Promise<any> {
+  async onCallback(cb: any) {
     const data: string = cb.data ?? ""; const from = cb.from;
     const chatId: number = cb.message?.chat?.id; const msgId: number = cb.message?.message_id;
     const [kind, a, b, c] = data.split(":");
@@ -1200,8 +1198,6 @@ export class Bot {
     const { r, m } = ctx;
     const ps = await this.participants(r.id);
     const isMember = from.id === m.organizer_id || ps.some((p) => p.user_id === from.id && p.status !== "no");
-
-    if (kind === "br" || kind === "bn") return handleBooking(this, cb, { r, m, ps });
 
     switch (kind) {
       case "co": await this.answer(cb.id, "Собираю…"); return this.collect(chatId, from);
@@ -1264,8 +1260,8 @@ export class Bot {
           if (c === "go") return this.showCarousel(r.id, 0, null);
           return;
         }
-        await this.answer(cb.id, "Каждый за себя: участники тихо отмечают свой бюджет", chatId !== m.chat_id);
-        if (chatId !== m.chat_id) return this.edit(chatId, msgId, "Готово: каждый платит за себя. Участники отмечают свой бюджет тихо в чате встречи — кнопка «Мой бюджет» в сводке.");
+        await this.answer(cb.id, "Каждый за себя: участники лично отмечают свой бюджет", chatId !== m.chat_id);
+        if (chatId !== m.chat_id) return this.edit(chatId, msgId, "Готово: каждый платит за себя. Участники отмечают свой бюджет в чате встречи кнопкой «Мой бюджет», сумму видит только автор.");
         return this.setMarkup(chatId, msgId, this.budgetMenuKb(r.id, place));
       }
       case "bl": { // «как в прошлый раз»: берём последний бюджет этого человека из прошлых встреч
@@ -1831,7 +1827,6 @@ export class Bot {
       (going.length ? `👥 ${going.join(", ")}${maybe.length ? ` <i>+ под вопросом: ${maybe.join(", ")}</i>` : ""}\n` : "") +
       (r.place?.decided ? `<i>${esc(r.place.decided)}</i>\n` : "") +
       (await this.calendarLine(r)) +
-      (await bookingLine(this, r)) +
       `\n<i>${r.day_reminder === "off" ? "Напоминание отключено" : `Напомню ${day}`}.${m.recurrence === "weekly" ? " Следующую неделю запланирую автоматически." : ""}</i>`;
   }
   /** «Место решим сами»: свободное поле — кино, парк, каток, свой адрес */
@@ -1858,8 +1853,6 @@ export class Bot {
        [mk(r.day_reminder === "2h", "За 2 ч"), `rd:${r.id}:2h`], [mk(r.day_reminder === "off", "Не надо"), `rd:${r.id}:off`]],
       [[r.next_round_at ? "✓ 🔁 Повторять каждую неделю" : "🔁 Повторять каждую неделю", `rw:${r.id}`]],
       [["✏️ Изменить время или место", `ed:${r.id}`]],
-      ...(this.env.bookingEnabled && r.status === "confirmed" && /^\d+$/.test(String(r.place?.chosen ?? ""))
-        ? [[["Бронирование", `br:${r.id}:open`]]] as [string, string][][] : []),
     ]);
     const cal: never[] = [];
     if (this.env.google && this.env.functionUrl && r.place?.gcal_sig) cal.push({ text: "📅 Google Календарь", url: `${this.env.functionUrl}/gcal?r=${r.id}&s=${r.place.gcal_sig}` } as never);

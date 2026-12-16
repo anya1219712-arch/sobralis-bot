@@ -221,7 +221,7 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
     // шаг 5: страница результата
     return redirect(resultLink(d, {
       status: step === "existing" ? "existing" : "ok", link: ej.htmlLink, title: m.title,
-      when: `${start.toISOString()}`, place: v ? [v.name, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : (place.chosen === "none" ? "место решите в чате" : ""),
+      when: `${start.toISOString()}`, place: v ? [v.name, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : (place.chosen === "none" ? (place.own ? String(place.own) : "место решите в чате") : (place.own ? String(place.own) : "")),
       id: eventId.slice(0, 11), pre: confirmed ? undefined : "1",
     }));
   } catch (e) {
