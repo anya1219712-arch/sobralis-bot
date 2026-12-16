@@ -395,6 +395,24 @@ export class Bot {
     if (!r) return;
     await this.sql`insert into chat_log (round_id, user_id, name, text, ts)
       values (${r.id}, ${from.id}, ${nameOf(from)}, ${text}, ${this.now()})`;
+    // экономим шаг: как только время написали все, кто отметился в опросе (2+ человека), варианты собираются сами — без кнопки
+    // а если уточнили («я воскресенье» → «с 14»), пока за время никто не голосовал, — опрос обновляется сам
+    const pl = r.place ?? {};
+    const autoOpen = !pl.step || (pl.step === "time" && pl.auto && !(await this.votes(r.id)).some((v) => v.kind === "time"));
+    if (r.status === "collecting" && autoOpen && !r.summary_message_id) {
+      const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
+      if (ps.length >= 2 && ps.some((p) => p.user_id === from.id)) {
+        const log: { user_id: number; name: string; text: string }[] = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
+        const rules = await this.analyzeRules(r, ps, log);
+        const key = JSON.stringify(ps.map((p) => rules.people[p.user_id] ?? null));
+        if (ps.every((p) => rules.people[p.user_id]) && key !== pl.auto) {
+          await this.event("auto_collect", { chat: chat.id, meeting: r.meeting_id, round: r.id, test: r.is_test, props: { participants: ps.length } });
+          await this.collect(chat.id, null);
+          const [nr] = await this.sql`select place from rounds where id = ${r.id}`;
+          await this.sql`update rounds set place = ${this.sql.json({ ...(nr.place ?? {}), auto: key })} where id = ${r.id}`;
+        }
+      }
+    }
   }
 
   // deno-lint-ignore no-explicit-any
@@ -558,19 +576,30 @@ export class Bot {
     const { r, m } = await this.roundCtx(roundId);
     const ps = await this.participants(r.id);
     const going = ps.filter((p) => p.status !== "no").length;
-    const head = (m.is_test ? "🧪 <i>учебная встреча</i>\n" : "") +
-      `🗓 <b>«${esc(m.title)}»</b>${r.number > 1 ? ` · неделя ${r.number}` : ""}\n\n` +
-      `${this.peopleLine(ps)}\n\n`;
     const place = r.place ?? {};
+    // карта пути, как в игре: пройденное зачёркнуто, «вы здесь» — текущий шаг, до финиша — сколько осталось
+    const stage = !going ? 0 : place.step === "place" ? 2 : 1;
+    const pts: [string, string][] = [
+      ["Кто идёт", going ? `${going}` : ""],
+      ["Когда", place.step === "place" && r.picked_slot ? slotText(ws(r), r.picked_slot) : ""],
+      ["Где", ""],
+      ["Встреча 🎉", ""],
+    ];
+    const map = pts.map(([name, val], i) => i < stage ? `✅ <s>${name}</s>${val ? ` · ${esc(val)}` : ""}` : i === stage ? `➡️ <b>${name}</b> · <i>вы здесь</i>` : `▫️ ${name}`).join("\n   ┊\n");
+    const left = 3 - stage;
+    const head = (m.is_test ? "🧪 <i>учебная встреча</i>\n" : "") +
+      `🗓 <b>«${esc(m.title)}»</b>${r.number > 1 ? ` · неделя ${r.number}` : ""} · <i>до встречи ${left} ${plural(left, "шаг", "шага", "шагов")}</i>\n\n` +
+      `<blockquote>${map}</blockquote>\n\n` +
+      `${this.peopleLine(ps)}\n\n`;
     const vs = await this.votes(r.id);
     const votedOf = (k: string) => { const s = new Set(vs.filter((v) => v.kind === k).map((v) => v.user_id)); return ps.filter((p) => p.status !== "no" && s.has(p.user_id)).length; };
     const an = (await this.session(`an:${r.id}`)) ?? {};
     const step = place.step === "place"
-      ? `✅ <s>Время</s> · ${slotText(ws(r), r.picked_slot)}\n➡️ <b>Шаг 3 из 3 · место</b>\n` +
+      ? `<b>Шаг 3 из 3 · место</b>\n` +
         (place.ppoll ? `Отметьте места в опросе ниже — голос можно поменять. Проголосовали: ${votedOf("place")} из ${going}.\nКогда готовы — «✅ Назначить встречу» под опросом.`
           : `По желанию — бюджет и цель встречи, потом «📍 Показать варианты».`)
       : place.step === "time"
-      ? `➡️ <b>Шаг 2 из 3 · время</b>\n` +
+      ? `<b>Шаг 2 из 3 · время</b>\n` +
         (place.tpoll ? `Отметьте в опросе ниже все подходящие варианты — голос можно поменять. Проголосовали: ${votedOf("time")} из ${going}.` +
           (an.noData?.length ? `\n<i>Ещё не написали, когда могут: ${an.noData.map(esc).join(", ")}.</i>` : "") +
           (an.via === "llm" ? `\n<i>Варианты собрал ИИ по переписке — проверьте.</i>` : "") +
@@ -579,10 +608,10 @@ export class Bot {
       : collected || r.summary_message_id
       ? `➡️ <b>Шаг 3 из 3 · голосуем</b>\nВремя и место — в сводке, голосуйте кнопками в ней.`
       : !going
-      ? `➡️ <b>Шаг 1 из 3 · кто идёт</b>\nОтметьтесь в опросе выше — время и пожелания учитываю только у участников.`
-      : `➡️ <b>Шаг 2 из 3 · время</b>\nНапишите в чат обычными словами, когда вам удобно и откуда поедете — например <i>«чт после 19, я с Курской»</i>.\n\n` +
-        `<i>Место пока не выбираем: подберу его посередине, когда будет понятно время. Своё место тоже можно написать в чат — учту.</i>\n\n` +
-        `Когда все написали — «📋 Собрать варианты».`;
+      ? `<b>Шаг 1 из 3 · кто идёт</b>\nОтметьтесь в опросе выше — время и пожелания учитываю только у участников.`
+      : `<b>Шаг 2 из 3 · время</b>\nНапишите в чат обычными словами, когда вам удобно и откуда поедете — например <i>«чт после 19, я с Курской»</i>.\n\n` +
+        `<i>Место пока не выбираем: подберу его посередине, когда будет понятно время.</i>\n\n` +
+        `Как только напишут все — сам соберу варианты. Можно и раньше: «📋 Собрать варианты».`;
     return head + step;
   }
   async plashkaKb(roundId: string, collected = false) {
@@ -713,12 +742,20 @@ export class Bot {
       const poll = await this.sendPoll({
         chat_id: m.chat_id, question: `«${m.title}»: когда встречаемся? Отметьте все подходящие варианты`.slice(0, 300),
         is_anonymous: false, allows_multiple_answers: true, options: slots.map((s) => ({ text: opt(s) })),
-        reply_markup: this.kb([[["🔄 Обновить варианты", `co:${r.id}`], ["➡️ Дальше: место", `nx:${r.id}`]]]).reply_markup,
+        reply_markup: this.kb([[["🔄 Обновить варианты", `co:${r.id}`], ["➡️ Дальше: место", `nx:${r.id}`]],
+          ...(await this.budgetRow(r))]).reply_markup,
       });
       place.tpoll = { id: poll.poll.id, msg: poll.message_id, opts: slots.map(slotKey) };
     }
     await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.refreshPlashka(r.id);
+  }
+  /** Тихий бюджет — рядом с выбором времени, пока люди и так в опросе; ценность — прямо на кнопке. */
+  // deno-lint-ignore no-explicit-any
+  async budgetRow(r: any): Promise<[string, string][][]> {
+    const place = r.place ?? {};
+    if (place.payer === "org" || !(await this.priceRule(r.id, place)).v2) return [];
+    return [[["✏️ Мой бюджет тайно · чтобы никто не переплатил", `bm:${r.id}`]]];
   }
   async refreshPlashka(roundId: string) {
     const { r, m } = await this.roundCtx(roundId);
@@ -734,7 +771,7 @@ export class Bot {
     if (!best?.n) return false;
     await this.sql`update rounds set picked_slot = ${this.sql.json(best.s)} where id = ${r.id}`;
     await this.event("slot_picked", { chat: m.chat_id, meeting: m.id, round: r.id, user: from?.id, test: r.is_test, props: { option: slotKey(best.s), step: true } });
-    await this.placeStep(r.id);
+    await this.placePoll(r.id); // без промежуточного экрана: сразу опрос мест, бюджет и цель — кнопками под ним
     return true;
   }
   /** Шаг «место»: сначала по желанию бюджет и цель, потом — опрос с местами. */
@@ -770,12 +807,15 @@ export class Bot {
     const options = ordered.map((v) => `${v.name} · м. ${v.metro}${showCheck && v.avg_check ? ` · ~${String(v.avg_check).replace(/^~\s*/, "")}` : ""}`.slice(0, 100));
     options.push((place.own ? `Своё место: ${place.own}` : "Решим сами / своё место").slice(0, 100));
     await this.dropStep(m.chat_id, place);
+    place.step = "place";
+    await this.sql`delete from votes where round_id = ${r.id} and kind = 'place'`;
+    const prefs: [string, string][] = rule.v2 ? [...(place.payer === "org" ? [] : [["✏️ Мой бюджет тайно", `bm:${r.id}`] as [string, string]]), ["⭐ Цель встречи", `pd:${r.id}`]] : [["🎯 Формат и бюджет", `pd:${r.id}`]];
     const poll = await this.sendPoll({
-      chat_id: m.chat_id, question: `Где встречаемся? Отметьте все подходящие места`, is_anonymous: false, allows_multiple_answers: true,
+      chat_id: m.chat_id, question: `${slotText(ws(r), r.picked_slot)} · где встречаемся? Отметьте все подходящие места`.slice(0, 300), is_anonymous: false, allows_multiple_answers: true,
       options: options.map((text) => ({ text })),
-      reply_markup: this.kb([[["🔎 Подробнее о местах", `vc:${r.id}:0`]], [["✅ Назначить встречу", `fx:${r.id}`]], [["↩️ Назад", `bk:${r.id}`]]]).reply_markup,
+      reply_markup: this.kb([[["🔎 Листать места", `vc:${r.id}:0`]], prefs, [["✅ Назначить встречу", `fx:${r.id}`]], [["↩️ Назад: время", `bk:${r.id}`]]]).reply_markup,
     });
-    place.ppoll = { id: poll.poll.id, msg: poll.message_id, opts: [...ordered.map((v) => String(v.id)), "none"] };
+    place.ppoll = { id: poll.poll.id, msg: poll.message_id, opts: [...ordered.map((v) => String(v.id)), "none"], key: ordered.map((v) => v.id).join(",") + "|" + (place.payer ?? "") };
     await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.refreshPlashka(r.id);
   }
@@ -812,7 +852,7 @@ export class Bot {
   async stepBack(roundId: string) {
     const { r } = await this.roundCtx(roundId);
     const place = r.place ?? {};
-    if (place.ppoll) return this.placeStep(r.id);
+    void place;
     return this.timeStep(r.id);
   }
 
@@ -988,6 +1028,12 @@ export class Bot {
   }
   async renderSummary(roundId: string) {
     const { r, m } = await this.roundCtx(roundId);
+    const pl = r.place ?? {};
+    if (r.status === "collecting" && pl.step === "place" && pl.ppoll) { // бюджет или цель поменялись — пересобираем опрос мест, если подборка другая
+      const key = (await this.candidates(r.id, pl)).slice(0, 4).join(",") + "|" + (pl.payer ?? "");
+      if (key !== pl.ppoll.key) await this.placePoll(r.id);
+      return;
+    }
     if (r.summary_message_id) await this.edit(m.chat_id, r.summary_message_id, await this.summaryText(r.id), await this.summaryKb(r.id));
   }
 
@@ -1205,7 +1251,7 @@ export class Bot {
         place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.event("budget_payer", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { payer: place.payer } });
-        if (r.summary_message_id) await this.renderSummary(r.id);
+        await this.renderSummary(r.id);
         if (place.payer === "org") {
           if (chatId === m.chat_id) await this.del(chatId, msgId); // в группе про деньги больше ничего
           else await this.edit(chatId, msgId, await this.orgBudgetText(r.id), this.orgBudgetKb(r.id, place));
@@ -1245,7 +1291,7 @@ export class Bot {
         // в событиях — только факт ответа, без суммы
         await this.event("budget_quiet", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { format: (r.place ?? {}).format ?? null } });
         await this.answer(cb.id, `Учту при подборе мест: ${BUDGET_LEVELS[lv]}. Это видите только вы — в чате ваш выбор не появится. Изменить можно в любой момент.`, true);
-        if (r.summary_message_id) await this.renderSummary(r.id);
+        await this.renderSummary(r.id);
         if (c === "go") return this.showCarousel(r.id, 0, null);
         return;
       }
