@@ -180,12 +180,12 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
       id: eventId,
       summary: confirmed ? m.title : `${m.title} · предварительно`,
       status: confirmed ? "confirmed" : "tentative",
-      location: v ? [v.name, v.address, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : undefined,
+      location: v ? [v.name, v.address, v.metro ? `м. ${v.metro}` : ""].filter(Boolean).join(", ") : (place.chosen === "none" && place.own ? String(place.own) : undefined),
       description: [
         confirmed ? "Встреча назначена в Telegram-боте «Собрались»." :
           "Предварительно: это время сейчас лидирует в голосовании в Telegram-боте «Собрались». Когда встречу назначат, нажмите «📅 В Google Календарь» в итоговой карточке — событие обновится, дубля не будет.",
         ps.length ? `Идут: ${ps.map((x) => x.name).join(", ")}.` : "",
-        place.chosen_url ? `Маршрут: ${place.chosen_url}` : (place.chosen === "none" ? "Место — решите в чате." : (confirmed ? "" : "Место пока выбирают в чате.")),
+        place.chosen_url ? `Маршрут: ${place.chosen_url}` : (place.chosen === "none" ? (place.own ? `Место: ${place.own}` : "Место — решите в чате.") : (confirmed ? "" : "Место пока выбирают в чате.")),
       ].filter(Boolean).join("\n"),
       start: { dateTime: mskLocal(start), timeZone: "Europe/Moscow" },
       end: { dateTime: mskLocal(end), timeZone: "Europe/Moscow" },

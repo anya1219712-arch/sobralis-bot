@@ -340,6 +340,22 @@ export class Bot {
         where m.chat_id = ${chat.id} and r.review_message_id = ${msg.reply_to_message.message_id}`;
       if (rr) return this.saveComment(rr, from, text, msg.message_id);
     }
+    // ответ на «Куда идёте?» — своё место (кино, парк, адрес)
+    const own = await this.session(`ownplace:${chat.id}`);
+    if (own && msg.reply_to_message?.message_id === own.id && text) {
+      const [ro] = await this.sql`select * from rounds where id = ${own.round}`;
+      await this.del(chat.id, own.id);
+      await this.sql`delete from sessions where key = ${`ownplace:${chat.id}`}`;
+      if (!ro) return;
+      const place = { ...(ro.place ?? {}), own: text.replace(/\s+/g, " ").trim().slice(0, 120), own_by: nameOf(from) };
+      await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${ro.id}`;
+      await this.event("own_place", { chat: chat.id, round: ro.id, user: from.id, test: ro.is_test });
+      if (ro.status === "confirmed" && place.card_id) {
+        const [fresh] = await this.sql`select * from rounds where id = ${ro.id}`;
+        return this.edit(chat.id, place.card_id, await this.cardText(ro.id), this.cardKb(fresh));
+      }
+      return this.renderSummary(ro.id);
+    }
     // ответ на «Как назовём встречу?» — запускаем планирование с этим названием
     const ask = await this.session(`askplan:${chat.id}`);
     if (ask && msg.reply_to_message?.message_id === ask.id && text) {
@@ -705,7 +721,7 @@ export class Bot {
     t += `\n📍 <b>Место</b>\n`;
     const st = Object.values(place.stations ?? {}) as { name: string; station: string }[];
     if (place.chosen && place.chosen !== "none") t += `✅ <b>${esc(place.chosen_name ?? "")}</b>\n`;
-    else if (place.chosen === "none") t += `<i>Выбираете сами.</i>\n`;
+    else if (place.chosen === "none") t += place.own ? `✅ <b>${esc(place.own)}</b>\n` : `<i>Выбираете сами.</i>\n`;
     else {
       if (place.center) t += `Удобнее всего — около <b>м. ${esc(place.center)}</b>\n`;
       const det: string[] = [];
@@ -716,6 +732,7 @@ export class Bot {
       if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>\n`;
       if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>Место ещё не обсуждали — откройте подборку «📍 Места».</i>\n`;
       if (!place.mentioned?.length) t += `<i>Есть своё место на примете? Напишите название в чат и нажмите «🔄 Обновить» — поставлю его первым в подборке.</i>\n`;
+      if (place.own) t += `✏️ <b>Своё место</b> · ${esc(place.own)}${place.own_by ? ` <i>— ${esc(place.own_by)}</i>` : ""}\n`;
       if (vpl.size) {
         const ids = [...vpl.keys()].filter((k) => k !== "none").map(Number);
         const vn: { id: number; name: string }[] = ids.length ? await this.sql`select id, name from venues where id in ${this.sql(ids)}` : [];
@@ -1143,6 +1160,7 @@ export class Bot {
         const k = kind === "ts" ? "time" : "place";
         const on = await this.toggleVote(r, from, k, option);
         await this.event(kind === "ts" ? "slot_picked" : "place_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { option, on } });
+        if (kind === "pn" && on && !(r.place ?? {}).own) await this.askOwnPlace(chatId, r.id);
         if (await this.autoFinalize(r.id, from)) return this.answer(cb.id, "Все проголосовали — встреча назначена");
         if (kind === "vp" && msgId !== r.summary_message_id) await this.showCarousel(r.id, Number(c ?? 0), msgId);
         await this.renderSummary(r.id);
@@ -1526,11 +1544,19 @@ export class Bot {
     return `🎉 <b>«${esc(m.title)}» · встреча назначена</b>\n\n` +
       `🗓 <b>${slotText(ws(r), slot, true)}</b>\n` +
       (place.chosen && place.chosen !== "none" ? `📍 <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` · <a href="${place.chosen_url}">маршрут</a>` : ""}\n` : "") +
+      (place.chosen === "none" && place.own ? `📍 <b>${esc(place.own)}</b>\n` : "") +
       (await this.chosenCheck(r)) +
       (going.length ? `👥 ${going.join(", ")}${maybe.length ? ` <i>+ под вопросом: ${maybe.join(", ")}</i>` : ""}\n` : "") +
       (r.place?.decided ? `<i>${esc(r.place.decided)}</i>\n` : "") +
       (await this.calendarLine(r)) +
       `\n<i>${r.day_reminder === "off" ? "Напоминание отключено" : `Напомню ${day}`}.${m.recurrence === "weekly" ? " Следующую неделю запланирую автоматически." : ""}</i>`;
+  }
+  /** «Место решим сами»: свободное поле — кино, парк, каток, свой адрес */
+  async askOwnPlace(chatId: number, roundId: string) {
+    const q = await this.sendTemp(chatId, roundId, `🤝 <b>Своё место</b>\nКуда идёте? Ответьте на это сообщение — например <i>«Кино Октябрь, зал 3»</i> или <i>«прогулка в Парке Горького»</i>.\n\n` +
+      `<i>Строка попадёт в карточку встречи, напоминание и Google Календарь. Можно не отвечать — тогда место решите в чате.</i>`,
+      this.kb([[["Не нужно", "np:later"]]]));
+    if (q?.message_id) await this.setSession(`ownplace:${chatId}`, { id: q.message_id, round: roundId });
   }
   /** Средний чек выбранного места в итоговой карточке — только если каждый платит за себя */
   // deno-lint-ignore no-explicit-any
@@ -1632,6 +1658,7 @@ export class Bot {
       const place = r.place ?? {};
       await this.send(m.chat_id, `🔔 <b>${when} · «${esc(m.title)}»</b>\n🗓 <b>${fmtTime(r.confirmed_slot.start)}</b>` +
         (place.chosen && place.chosen !== "none" ? `\n📍 ${esc(place.chosen_name)}${place.chosen_url ? ` · <a href="${place.chosen_url}">маршрут</a>` : ""}` : "") +
+        (place.chosen === "none" && place.own ? `\n📍 ${esc(place.own)}` : "") +
         (ps.length ? `\n👥 ${ps.map((p) => mention(p.user_id, p.name)).join(", ")}` : ""));
       await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "day_of", mode: r.day_reminder } });
       done.dayReminders++;
