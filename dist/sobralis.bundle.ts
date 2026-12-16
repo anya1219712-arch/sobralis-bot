@@ -2153,10 +2153,12 @@ ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u20
     return this.cuisinePanel(r.id, messageId, "\u041A\u0443\u0445\u043D\u044F\n\n\u0424\u0438\u043B\u044C\u0442\u0440 \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043C\u0435\u0441\u0442\u0430 \u0441 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u043C\u0438 \u0441\u0432\u0435\u0434\u0435\u043D\u0438\u044F\u043C\u0438 \u043E \u043A\u0443\u0445\u043D\u0435. \xAB\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F\xBB \u0432\u0435\u0440\u043D\u0451\u0442 \u0432\u0441\u0435 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B.", rows);
   }
   async dietChoices(roundId, place) {
-    const ids = await this.candidates(roundId, { ...place, diet: null });
-    if (!ids.length) return [];
-    const rows = await this.sql`select * from venues where id in ${this.sql(ids)}`;
-    return Object.entries(DIETS).map(([key, title]) => [key, title, rows.filter((v) => matchesDiet(v, key)).length]).filter((x) => x[2] > 0);
+    const choices = [];
+    for (const [key, title] of Object.entries(DIETS)) {
+      const ids = await this.candidates(roundId, { ...place, diet: key });
+      if (ids.length) choices.push([key, title, ids.length]);
+    }
+    return choices;
   }
   async dietMenu(roundId, messageId) {
     const { r } = await this.roundCtx(roundId);
