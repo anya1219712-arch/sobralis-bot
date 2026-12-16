@@ -1006,6 +1006,22 @@ var Bot = class {
     if (!r) return;
     await this.sql`insert into chat_log (round_id, user_id, name, text, ts)
       values (${r.id}, ${from.id}, ${nameOf(from)}, ${text}, ${this.now()})`;
+    const pl = r.place ?? {};
+    const autoOpen = !pl.step || pl.step === "time" && pl.auto && !(await this.votes(r.id)).some((v) => v.kind === "time");
+    if (r.status === "collecting" && autoOpen && !r.summary_message_id) {
+      const ps = (await this.participants(r.id)).filter((p) => p.status !== "no");
+      if (ps.length >= 2 && ps.some((p) => p.user_id === from.id)) {
+        const log2 = await this.sql`select user_id, name, text from chat_log where round_id = ${r.id} order by ts, id`;
+        const rules = await this.analyzeRules(r, ps, log2);
+        const key = JSON.stringify(ps.map((p) => rules.people[p.user_id] ?? null));
+        if (ps.every((p) => rules.people[p.user_id]) && key !== pl.auto) {
+          await this.event("auto_collect", { chat: chat.id, meeting: r.meeting_id, round: r.id, test: r.is_test, props: { participants: ps.length } });
+          await this.collect(chat.id, null);
+          const [nr] = await this.sql`select place from rounds where id = ${r.id}`;
+          await this.sql`update rounds set place = ${this.sql.json({ ...nr.place ?? {}, auto: key })} where id = ${r.id}`;
+        }
+      }
+    }
   }
   // deno-lint-ignore no-explicit-any
   async onCommand(cmd, arg, msg) {
@@ -1186,34 +1202,44 @@ ${this.env.dashboardUrl}` : "\u041F\u0430\u043D\u0435\u043B\u044C \u043C\u0435\u
     const { r, m } = await this.roundCtx(roundId);
     const ps = await this.participants(r.id);
     const going = ps.filter((p) => p.status !== "no").length;
-    const head = (m.is_test ? "\u{1F9EA} <i>\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430</i>\n" : "") + `\u{1F5D3} <b>\xAB${esc(m.title)}\xBB</b>${r.number > 1 ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${r.number}` : ""}
+    const place = r.place ?? {};
+    const stage = !going ? 0 : place.step === "place" ? 2 : 1;
+    const pts = [
+      ["\u041A\u0442\u043E \u0438\u0434\u0451\u0442", going ? `${going}` : ""],
+      ["\u041A\u043E\u0433\u0434\u0430", place.step === "place" && r.picked_slot ? slotText(ws(r), r.picked_slot) : ""],
+      ["\u0413\u0434\u0435", ""],
+      ["\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u{1F389}", ""]
+    ];
+    const map = pts.map(([name, val], i) => i < stage ? `\u2705 <s>${name}</s>${val ? ` \xB7 ${esc(val)}` : ""}` : i === stage ? `\u27A1\uFE0F <b>${name}</b> \xB7 <i>\u0432\u044B \u0437\u0434\u0435\u0441\u044C</i>` : `\u25AB\uFE0F ${name}`).join("\n   \u250A\n");
+    const left = 3 - stage;
+    const head = (m.is_test ? "\u{1F9EA} <i>\u0443\u0447\u0435\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u0430</i>\n" : "") + `\u{1F5D3} <b>\xAB${esc(m.title)}\xBB</b>${r.number > 1 ? ` \xB7 \u043D\u0435\u0434\u0435\u043B\u044F ${r.number}` : ""} \xB7 <i>\u0434\u043E \u0432\u0441\u0442\u0440\u0435\u0447\u0438 ${left} ${plural(left, "\u0448\u0430\u0433", "\u0448\u0430\u0433\u0430", "\u0448\u0430\u0433\u043E\u0432")}</i>
+
+<blockquote>${map}</blockquote>
 
 ${this.peopleLine(ps)}
 
 `;
-    const place = r.place ?? {};
     const vs = await this.votes(r.id);
     const votedOf = (k) => {
       const s = new Set(vs.filter((v) => v.kind === k).map((v) => v.user_id));
       return ps.filter((p) => p.status !== "no" && s.has(p.user_id)).length;
     };
     const an = await this.session(`an:${r.id}`) ?? {};
-    const step = place.step === "place" ? `\u2705 <s>\u0412\u0440\u0435\u043C\u044F</s> \xB7 ${slotText(ws(r), r.picked_slot)}
-\u27A1\uFE0F <b>\u0428\u0430\u0433 3 \u0438\u0437 3 \xB7 \u043C\u0435\u0441\u0442\u043E</b>
+    const step = place.step === "place" ? `<b>\u0428\u0430\u0433 3 \u0438\u0437 3 \xB7 \u043C\u0435\u0441\u0442\u043E</b>
 ` + (place.ppoll ? `\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u043C\u0435\u0441\u0442\u0430 \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u043D\u0438\u0436\u0435 \u2014 \u0433\u043E\u043B\u043E\u0441 \u043C\u043E\u0436\u043D\u043E \u043F\u043E\u043C\u0435\u043D\u044F\u0442\u044C. \u041F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438: ${votedOf("place")} \u0438\u0437 ${going}.
-\u041A\u043E\u0433\u0434\u0430 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 \xAB\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0443\xBB \u043F\u043E\u0434 \u043E\u043F\u0440\u043E\u0441\u043E\u043C.` : `\u041F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \u0431\u044E\u0434\u0436\u0435\u0442 \u0438 \u0446\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438, \u043F\u043E\u0442\u043E\u043C \xAB\u{1F4CD} \u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B\xBB.`) : place.step === "time" ? `\u27A1\uFE0F <b>\u0428\u0430\u0433 2 \u0438\u0437 3 \xB7 \u0432\u0440\u0435\u043C\u044F</b>
+\u041A\u043E\u0433\u0434\u0430 \u0433\u043E\u0442\u043E\u0432\u044B \u2014 \xAB\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0443\xBB \u043F\u043E\u0434 \u043E\u043F\u0440\u043E\u0441\u043E\u043C.` : `\u041F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \u0431\u044E\u0434\u0436\u0435\u0442 \u0438 \u0446\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438, \u043F\u043E\u0442\u043E\u043C \xAB\u{1F4CD} \u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B\xBB.`) : place.step === "time" ? `<b>\u0428\u0430\u0433 2 \u0438\u0437 3 \xB7 \u0432\u0440\u0435\u043C\u044F</b>
 ` + (place.tpoll ? `\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u043D\u0438\u0436\u0435 \u0432\u0441\u0435 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B \u2014 \u0433\u043E\u043B\u043E\u0441 \u043C\u043E\u0436\u043D\u043E \u043F\u043E\u043C\u0435\u043D\u044F\u0442\u044C. \u041F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438: ${votedOf("time")} \u0438\u0437 ${going}.` + (an.noData?.length ? `
 <i>\u0415\u0449\u0451 \u043D\u0435 \u043D\u0430\u043F\u0438\u0441\u0430\u043B\u0438, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0433\u0443\u0442: ${an.noData.map(esc).join(", ")}.</i>` : "") + (an.via === "llm" ? `
 <i>\u0412\u0430\u0440\u0438\u0430\u043D\u0442\u044B \u0441\u043E\u0431\u0440\u0430\u043B \u0418\u0418 \u043F\u043E \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u043A\u0435 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435.</i>` : "") + `
 
 <i>\u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043F\u043E\u0434\u0445\u043E\u0434\u0438\u0442? \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442\u0435, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B\xBB.</i>` : `\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0432\u0430\u043C \u0443\u0434\u043E\u0431\u043D\u043E, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB.`) : collected || r.summary_message_id ? `\u27A1\uFE0F <b>\u0428\u0430\u0433 3 \u0438\u0437 3 \xB7 \u0433\u043E\u043B\u043E\u0441\u0443\u0435\u043C</b>
-\u0412\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u2014 \u0432 \u0441\u0432\u043E\u0434\u043A\u0435, \u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u0432 \u043D\u0435\u0439.` : !going ? `\u27A1\uFE0F <b>\u0428\u0430\u0433 1 \u0438\u0437 3 \xB7 \u043A\u0442\u043E \u0438\u0434\u0451\u0442</b>
-\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u0432\u044B\u0448\u0435 \u2014 \u0432\u0440\u0435\u043C\u044F \u0438 \u043F\u043E\u0436\u0435\u043B\u0430\u043D\u0438\u044F \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u044E \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432.` : `\u27A1\uFE0F <b>\u0428\u0430\u0433 2 \u0438\u0437 3 \xB7 \u0432\u0440\u0435\u043C\u044F</b>
+\u0412\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u2014 \u0432 \u0441\u0432\u043E\u0434\u043A\u0435, \u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u0432 \u043D\u0435\u0439.` : !going ? `<b>\u0428\u0430\u0433 1 \u0438\u0437 3 \xB7 \u043A\u0442\u043E \u0438\u0434\u0451\u0442</b>
+\u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \u0432\u044B\u0448\u0435 \u2014 \u0432\u0440\u0435\u043C\u044F \u0438 \u043F\u043E\u0436\u0435\u043B\u0430\u043D\u0438\u044F \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u044E \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432.` : `<b>\u0428\u0430\u0433 2 \u0438\u0437 3 \xB7 \u0432\u0440\u0435\u043C\u044F</b>
 \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u043E\u0431\u044B\u0447\u043D\u044B\u043C\u0438 \u0441\u043B\u043E\u0432\u0430\u043C\u0438, \u043A\u043E\u0433\u0434\u0430 \u0432\u0430\u043C \u0443\u0434\u043E\u0431\u043D\u043E \u0438 \u043E\u0442\u043A\u0443\u0434\u0430 \u043F\u043E\u0435\u0434\u0435\u0442\u0435 \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 <i>\xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19, \u044F \u0441 \u041A\u0443\u0440\u0441\u043A\u043E\u0439\xBB</i>.
 
-<i>\u041C\u0435\u0441\u0442\u043E \u043F\u043E\u043A\u0430 \u043D\u0435 \u0432\u044B\u0431\u0438\u0440\u0430\u0435\u043C: \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u0435\u0433\u043E \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435, \u043A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442 \u043F\u043E\u043D\u044F\u0442\u043D\u043E \u0432\u0440\u0435\u043C\u044F. \u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E \u0442\u043E\u0436\u0435 \u043C\u043E\u0436\u043D\u043E \u043D\u0430\u043F\u0438\u0441\u0430\u0442\u044C \u0432 \u0447\u0430\u0442 \u2014 \u0443\u0447\u0442\u0443.</i>
+<i>\u041C\u0435\u0441\u0442\u043E \u043F\u043E\u043A\u0430 \u043D\u0435 \u0432\u044B\u0431\u0438\u0440\u0430\u0435\u043C: \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u0435\u0433\u043E \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435, \u043A\u043E\u0433\u0434\u0430 \u0431\u0443\u0434\u0435\u0442 \u043F\u043E\u043D\u044F\u0442\u043D\u043E \u0432\u0440\u0435\u043C\u044F.</i>
 
-\u041A\u043E\u0433\u0434\u0430 \u0432\u0441\u0435 \u043D\u0430\u043F\u0438\u0441\u0430\u043B\u0438 \u2014 \xAB\u{1F4CB} \u0421\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B\xBB.`;
+\u041A\u0430\u043A \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430\u043F\u0438\u0448\u0443\u0442 \u0432\u0441\u0435 \u2014 \u0441\u0430\u043C \u0441\u043E\u0431\u0435\u0440\u0443 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B. \u041C\u043E\u0436\u043D\u043E \u0438 \u0440\u0430\u043D\u044C\u0448\u0435: \xAB\u{1F4CB} \u0421\u043E\u0431\u0440\u0430\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B\xBB.`;
     return head + step;
   }
   async plashkaKb(roundId, collected = false) {
@@ -1351,12 +1377,22 @@ ${this.peopleLine(ps)}
         is_anonymous: false,
         allows_multiple_answers: true,
         options: slots.map((s) => ({ text: opt(s) })),
-        reply_markup: this.kb([[["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B", `co:${r.id}`], ["\u27A1\uFE0F \u0414\u0430\u043B\u044C\u0448\u0435: \u043C\u0435\u0441\u0442\u043E", `nx:${r.id}`]]]).reply_markup
+        reply_markup: this.kb([
+          [["\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B", `co:${r.id}`], ["\u27A1\uFE0F \u0414\u0430\u043B\u044C\u0448\u0435: \u043C\u0435\u0441\u0442\u043E", `nx:${r.id}`]],
+          ...await this.budgetRow(r)
+        ]).reply_markup
       });
       place.tpoll = { id: poll.poll.id, msg: poll.message_id, opts: slots.map(slotKey) };
     }
     await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.refreshPlashka(r.id);
+  }
+  /** Тихий бюджет — рядом с выбором времени, пока люди и так в опросе; ценность — прямо на кнопке. */
+  // deno-lint-ignore no-explicit-any
+  async budgetRow(r) {
+    const place = r.place ?? {};
+    if (place.payer === "org" || !(await this.priceRule(r.id, place)).v2) return [];
+    return [[["\u270F\uFE0F \u041C\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u0442\u0430\u0439\u043D\u043E \xB7 \u0447\u0442\u043E\u0431\u044B \u043D\u0438\u043A\u0442\u043E \u043D\u0435 \u043F\u0435\u0440\u0435\u043F\u043B\u0430\u0442\u0438\u043B", `bm:${r.id}`]]];
   }
   async refreshPlashka(roundId) {
     const { r, m } = await this.roundCtx(roundId);
@@ -1372,7 +1408,7 @@ ${this.peopleLine(ps)}
     if (!best?.n) return false;
     await this.sql`update rounds set picked_slot = ${this.sql.json(best.s)} where id = ${r.id}`;
     await this.event("slot_picked", { chat: m.chat_id, meeting: m.id, round: r.id, user: from?.id, test: r.is_test, props: { option: slotKey(best.s), step: true } });
-    await this.placeStep(r.id);
+    await this.placePoll(r.id);
     return true;
   }
   /** Шаг «место»: сначала по желанию бюджет и цель, потом — опрос с местами. */
@@ -1415,15 +1451,18 @@ ${this.peopleLine(ps)}
     const options = ordered.map((v) => `${v.name} \xB7 \u043C. ${v.metro}${showCheck && v.avg_check ? ` \xB7 ~${String(v.avg_check).replace(/^~\s*/, "")}` : ""}`.slice(0, 100));
     options.push((place.own ? `\u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E: ${place.own}` : "\u0420\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438 / \u0441\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E").slice(0, 100));
     await this.dropStep(m.chat_id, place);
+    place.step = "place";
+    await this.sql`delete from votes where round_id = ${r.id} and kind = 'place'`;
+    const prefs = rule.v2 ? [...place.payer === "org" ? [] : [["\u270F\uFE0F \u041C\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u0442\u0430\u0439\u043D\u043E", `bm:${r.id}`]], ["\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", `pd:${r.id}`]] : [["\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442", `pd:${r.id}`]];
     const poll = await this.sendPoll({
       chat_id: m.chat_id,
-      question: `\u0413\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F? \u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u0432\u0441\u0435 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u043C\u0435\u0441\u0442\u0430`,
+      question: `${slotText(ws(r), r.picked_slot)} \xB7 \u0433\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F? \u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u0432\u0441\u0435 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u043C\u0435\u0441\u0442\u0430`.slice(0, 300),
       is_anonymous: false,
       allows_multiple_answers: true,
       options: options.map((text) => ({ text })),
-      reply_markup: this.kb([[["\u{1F50E} \u041F\u043E\u0434\u0440\u043E\u0431\u043D\u0435\u0435 \u043E \u043C\u0435\u0441\u0442\u0430\u0445", `vc:${r.id}:0`]], [["\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0443", `fx:${r.id}`]], [["\u21A9\uFE0F \u041D\u0430\u0437\u0430\u0434", `bk:${r.id}`]]]).reply_markup
+      reply_markup: this.kb([[["\u{1F50E} \u041B\u0438\u0441\u0442\u0430\u0442\u044C \u043C\u0435\u0441\u0442\u0430", `vc:${r.id}:0`]], prefs, [["\u2705 \u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0443", `fx:${r.id}`]], [["\u21A9\uFE0F \u041D\u0430\u0437\u0430\u0434: \u0432\u0440\u0435\u043C\u044F", `bk:${r.id}`]]]).reply_markup
     });
-    place.ppoll = { id: poll.poll.id, msg: poll.message_id, opts: [...ordered.map((v) => String(v.id)), "none"] };
+    place.ppoll = { id: poll.poll.id, msg: poll.message_id, opts: [...ordered.map((v) => String(v.id)), "none"], key: ordered.map((v) => v.id).join(",") + "|" + (place.payer ?? "") };
     await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
     await this.refreshPlashka(r.id);
   }
@@ -1459,7 +1498,7 @@ ${this.peopleLine(ps)}
   async stepBack(roundId) {
     const { r } = await this.roundCtx(roundId);
     const place = r.place ?? {};
-    if (place.ppoll) return this.placeStep(r.id);
+    void place;
     return this.timeStep(r.id);
   }
   /** Разбор переписки: нейросеть, а без неё — правила. */
@@ -1657,6 +1696,12 @@ ${det.join("\n\n")}</blockquote>`;
   }
   async renderSummary(roundId) {
     const { r, m } = await this.roundCtx(roundId);
+    const pl = r.place ?? {};
+    if (r.status === "collecting" && pl.step === "place" && pl.ppoll) {
+      const key = (await this.candidates(r.id, pl)).slice(0, 4).join(",") + "|" + (pl.payer ?? "");
+      if (key !== pl.ppoll.key) await this.placePoll(r.id);
+      return;
+    }
     if (r.summary_message_id) await this.edit(m.chat_id, r.summary_message_id, await this.summaryText(r.id), await this.summaryKb(r.id));
   }
   // ---------- места: карусель ----------
@@ -1882,7 +1927,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.event("budget_payer", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { payer: place.payer } });
-        if (r.summary_message_id) await this.renderSummary(r.id);
+        await this.renderSummary(r.id);
         if (place.payer === "org") {
           if (chatId === m.chat_id) await this.del(chatId, msgId);
           else await this.edit(chatId, msgId, await this.orgBudgetText(r.id), this.orgBudgetKb(r.id, place));
@@ -1921,7 +1966,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
           on conflict (round_id, user_id) do update set level = excluded.level, updated_at = excluded.updated_at`;
         await this.event("budget_quiet", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { format: (r.place ?? {}).format ?? null } });
         await this.answer(cb.id, `\u0423\u0447\u0442\u0443 \u043F\u0440\u0438 \u043F\u043E\u0434\u0431\u043E\u0440\u0435 \u043C\u0435\u0441\u0442: ${BUDGET_LEVELS[lv]}. \u042D\u0442\u043E \u0432\u0438\u0434\u0438\u0442\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u044B \u2014 \u0432 \u0447\u0430\u0442\u0435 \u0432\u0430\u0448 \u0432\u044B\u0431\u043E\u0440 \u043D\u0435 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F. \u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043C\u043E\u0436\u043D\u043E \u0432 \u043B\u044E\u0431\u043E\u0439 \u043C\u043E\u043C\u0435\u043D\u0442.`, true);
-        if (r.summary_message_id) await this.renderSummary(r.id);
+        await this.renderSummary(r.id);
         if (c === "go") return this.showCarousel(r.id, 0, null);
         return;
       }
