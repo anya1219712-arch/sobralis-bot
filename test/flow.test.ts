@@ -92,16 +92,17 @@ check("«@бот собери» присылает одну сводку", /св
     /Шаг 3 из 3/.test(plain(pinEd?.text)) && pinEd.reply_markup.inline_keyboard.flat().some((b: any) => String(b.callback_data).startsWith("sv:")), pinEd);
 }
 check("в сводке участники", /Идут · Anna, TV/.test(s1) && /Участники/.test(s1));
-check("лучшее время учитывает обоих: Чт с 19:00 подходит Anna и TV", /⭐ Чт 10 дек, 19:00–20:30 — могут 2 из 3/.test(s1), s1);
+check("лучшее время учитывает обоих: Чт с 19:00 подходит Anna и TV", /⭐ Чт 10 дек, 19:00–20:30\s+могут 2 из 3/.test(s1), s1);
 check("фраза про дедлайн и «до 19 у компа» не попала в расчёт времени",
   !/до 19/.test((await sql`select raw_text from responses where user_id = 1`)[0]?.raw_text ?? "") , await sql`select raw_text from responses`);
-check("про Алину честно: время не нашла, просим написать", /Нет данных по времени: Алина/.test(s1));
+check("про Алину честно: время не нашла, просим написать", /Пока не написали, когда могут: Алина/.test(s1));
 check("место: станции участников и упомянутое заведение", /TV — Сокол/.test(s1) && /Алина — Курская/.test(s1) && /Surf Coffee · Anna/.test(s1), s1);
 const kb1 = sum1.reply_markup.inline_keyboard;
 const cbs = kb1.flat().map((b: any) => b.callback_data);
 check("кнопки: варианты времени, места, формат и бюджет, обновить, напоминания", kb1[0][0].callback_data.startsWith("ts:") &&
   ["vc:", "pd:", "pn:", "co:", "rs:"].every((p) => cbs.some((c: string) => c.startsWith(p))), cbs);
-check("в сводке чек-лист и «Следующий шаг»", /Чек-лист/.test(s1) && /✅ Участники — 3 в опросе/.test(s1) && /▫️ Бюджет/.test(s1) && /Следующий шаг:/.test(s1), s1);
+check("правка по тестам: в сводке путь — пройденные шаги зачёркнуты, текущий со стрелкой и подсказкой", /<s>Кто идёт<\/s>/.test(sum1.text) && /<b>Голосуем<\/b>/.test(sum1.text) && !/Чек-лист/.test(s1), sum1.text);
+check("правка по тестам: служебное (как голосуем, ИИ, откуда едут) — в свёрнутой цитате «Подробнее»", /<blockquote expandable><b>Подробнее<\/b>/.test(sum1.text) && /Как голосуем/.test(s1), sum1.text);
 
 // 5. Права и повторная сводка
 await press(U.out, `ts:${r1.id}:0`, sum1Id);
@@ -312,7 +313,7 @@ function msk9(x: Date) { return new Date(x.getTime() + 3 * 3600000).getUTCDate()
 const llmMock = globalThis.fetch;
 await llmBot.collect(G.id, U.ann);
 const sl = plain(last().text);
-check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 19 дек, \d\d:\d\d–\d\d:\d\d — могут все/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
+check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 19 дек, \d\d:\d\d–\d\d:\d\d\s+могут все/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
 globalThis.fetch = (async () => { throw new Error("network"); }) as any;
 await llmBot.collect(G.id, U.ann);
 check("если нейросеть недоступна — работают правила, бот не падает", /сводка/.test(plain(last().text)) && !/с помощью ИИ/.test(plain(last().text)));
@@ -449,7 +450,7 @@ globalThis.fetch = realFetch;
   await press2(U.tai, `pg:${rb.id}:laptops`, 4242);
   const pg = (await sql`select place from rounds where id = ${rb.id}`)[0].place;
   check("правка по тестам: «Поработать с ноутбуками» — кофейни, рабочий формат, потише; в сводке — цель",
-    pg.goal === "laptops" && pg.kind === "coffee" && pg.format === "work" && pg.vibe === "quiet" && /Цель встречи — Поработать с ноутбуками/.test(plain(await bot.summaryText(rb.id))), pg);
+    pg.goal === "laptops" && pg.kind === "coffee" && pg.format === "work" && pg.vibe === "quiet" && /Цель · Поработать с ноутбуками/.test(plain(await bot.summaryText(rb.id))), pg);
   await press2(U.tai, `pg:${rb.id}:laptops`, 4242);
   check("правка по тестам: повторное нажатие снимает цель", !(await sql`select place from rounds where id = ${rb.id}`)[0].place.goal);
   await press2(U.ann, `bq:${rb.id}:2`);
@@ -461,7 +462,7 @@ globalThis.fetch = realFetch;
   check("бюджет: не участник опроса — бюджет не записан, подсказка только ему",
     /отметьтесь в опросе/.test(alertOf().text) && alertOf().show_alert === true && (await sql`select count(*)::int n from budgets where round_id = ${rb.id} and user_id = ${U.out.id}`)[0].n === 0);
   const sumT = plain(await bot.summaryText(rb.id));
-  check("бюджет: в сводке только «учтён», без сумм и имён", /Бюджет — учтён в подборке/.test(sumT) && !/до 1000|до 2500/.test(sumT), sumT.slice(0, 600));
+  check("правка по тестам: бюджет учитывается тихо — в сводке ни сумм, ни строки «учтён»", !/учтён|до 1000|до 2500/.test(sumT), sumT.slice(0, 600));
   await press2(U.ali, `vc:${rb.id}:0:s`);
   await press2(U.ali, `vc:${rb.id}:0`);
   check("бюджет: кто пропустил вопрос, тому он больше не задаётся — сразу места", !/комфортен/.test(plain(last().text)) && /📍/.test(last().text ?? ""), last().text?.slice(0, 100));
@@ -476,7 +477,8 @@ globalThis.fetch = realFetch;
     menu.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bq:${rb.id}:1`), menu);
   await press2(U.ann, `bp:${rb.id}:org`, 555);
   const hex = rb.id.replace(/-/g, "");
-  check("бюджет: «Платит организатор» — организатору ссылка в личный чат с ботом", (alertOf().url ?? "").endsWith(`?start=bud_${hex}`), alertOf());
+  check("бюджет: «Платит организатор» — бот сам пишет организатору в личный чат (ссылка в ответе на кнопку открывается не во всех клиентах)",
+    out.some((o) => o.method === "sendMessage" && o.chat_id === U.ann.id && /Бюджет мероприятия/.test(plain(o.text))) && /в личном чате/.test(alertOf().text), alertOf());
   const kbOrg = (await bot.summaryKb(rb.id)).reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
   const sumOrg = plain(await bot.summaryText(rb.id));
   check("бюджет: платит организатор — в групповой сводке нет ни кнопки, ни строки про бюджет", !kbOrg.includes(`bm:${rb.id}`) && !/Бюджет/.test(sumOrg), sumOrg.slice(0, 400));
@@ -485,7 +487,7 @@ globalThis.fetch = realFetch;
   const sumBefore = (await sql`select summary_message_id from rounds where id = ${rb.id}`)[0].summary_message_id;
   await press2(U.tai, `sv:${rb.id}`);
   check("правка по интервью: «К сводке» переносит сводку вниз чата",
-    /Чек-лист/.test(plain(last().text)) && (await sql`select summary_message_id from rounds where id = ${rb.id}`)[0].summary_message_id !== sumBefore);
+    /· сводка/.test(plain(last().text)) && (await sql`select summary_message_id from rounds where id = ${rb.id}`)[0].summary_message_id !== sumBefore);
   await press2(U.tai, `bm:${rb.id}`);
   check("бюджет: участнику — только «задаёт организатор», без меню", /задаёт организатор/.test(alertOf().text) && alertOf().show_alert === true);
   await press2(U.tai, `bq:${rb.id}:1`);
@@ -536,7 +538,7 @@ globalThis.fetch = realFetch;
   check("правка по интервью: «Плачу за всех» нажать может только организатор", /решает организатор/.test(alertOf().text));
   await press2(U.ann, `bp:${rb2.id}:org:go`, 777);
   check("правка по интервью: организатор нажал «Плачу за всех» — ссылка в личный чат и сразу места без чеков",
-    (alertOf().url ?? "").includes("start=bud_") && /📍/.test(last().text ?? "") && !/Средний чек/.test(plain(last().text)), [alertOf(), plain(last().text).slice(0, 200)]);
+    /в личном чате/.test(alertOf().text) && /📍/.test(last().text ?? "") && !/Средний чек/.test(plain(last().text)), [alertOf(), plain(last().text).slice(0, 200)]);
   await say2(U.ann, "/stop");
   // учебный чат убираем, чтобы не менять контрольный сценарий метрик (75%)
   await sql`delete from events where chat_id = ${G2.id}`.catch(() => null);

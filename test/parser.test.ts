@@ -24,3 +24,10 @@ for (const c of ["чт после 19 и пт после 20","четверг ил
   console.log(ok ? "✅" : "❌", "общее окно: первым — 11:00 для обоих, без варианта «может только один» в тот же день", JSON.stringify(s.map((x) => [x.start / 60, x.who.length])));
   if (!ok) process.exit(1);
 }
+// правка по живому тесту 16 декабря: «я с Курской» — это метро, а не время «с …»
+{
+  const p = parseAvailability("пт после 19, я с Курской", 3);
+  const ok = !!p && describe(p) === "Пт — с 19:00";
+  console.log(ok ? "✅" : "❌", "«пт после 19, я с Курской» → Пт с 19:00", p ? describe(p) : "—");
+  if (!ok) process.exit(1);
+}
