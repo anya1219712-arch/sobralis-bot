@@ -179,25 +179,29 @@ await vote(U.tai, tid, [0]);
 await vote(U.ann, tid, [0]);
 check("пока не проголосовали все, шаг не меняется", (await sql`select place from rounds where id = ${r1.id}`)[0].place.step === "time");
 await vote(U.ali, tid, [1]);
-let stepMsg = last();
-check("все проголосовали за время → автоматически шаг «место»: выбранное время и кнопки только этого шага",
-  /Шаг 3 · место/.test(plain(stepMsg.text)) && /четверг, 10 декабря, 19:00–20:30/.test(plain(stepMsg.text)) &&
-  ["pp:", "pd:", "bk:"].every((p) => stepMsg.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data.startsWith(p))), stepMsg);
+let stepMsg = last("sendPoll");
+check("правка по тестам 16.12: все проголосовали за время → сразу опрос мест, без промежуточного экрана; время — в вопросе",
+  /где встречаемся/.test(stepMsg.question) && /^Чт 10 дек, 19:00–20:30/.test(stepMsg.question) &&
+  ["vc:", "pd:", "fx:", "bk:"].every((p) => stepMsg.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data.startsWith(p))), stepMsg);
 check("опрос времени после выбора удалён — в чате не остаётся сообщений с неработающими кнопками",
   out.some((o) => o.method === "deleteMessage" && o.message_id === sumId));
+{
+  const pinEd = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === r1.pin_message_id);
+  check("правка по тестам 16.12: плашка — карта пути: пройденное зачёркнуто, «вы здесь», сколько шагов до встречи",
+    /<s>Кто идёт<\/s>/.test(pinEd.text) && /<s>Когда<\/s> · Чт 10 дек/.test(pinEd.text) && /Где<\/b> · <i>вы здесь/.test(pinEd.text) && /до встречи 1 шаг/.test(plain(pinEd.text)), pinEd.text);
+}
 await press(U.ali, `bk:${r1.id}`, mid);
 check("правка по тестам: «Назад» возвращает к выбору времени — новый опрос, время не выбрано",
   (await sql`select place, picked_slot from rounds where id = ${r1.id}`)[0].place.step === "time" && !(await sql`select picked_slot from rounds where id = ${r1.id}`)[0].picked_slot &&
-  /когда встречаемся/.test(last("sendPoll").question) && out.some((o) => o.method === "deleteMessage" && o.message_id === stepMsg.message_id + 0 || o.method === "deleteMessage"));
+  /когда встречаемся/.test(last("sendPoll").question));
 tid = await tpoll();
 await vote(U.ann, tid, [0]);
 await press(U.ann, `nx:${r1.id}`, mid);
 check("«Дальше: место» — не дожидаясь всех, по голосам", (await sql`select place from rounds where id = ${r1.id}`)[0].place.step === "place");
-await press(U.ann, `pp:${r1.id}`, mid);
 const pp = last("sendPoll");
 const ppR = (await sql`select place from rounds where id = ${r1.id}`)[0].place;
 check("опрос «Где встречаемся?»: первым место из чата, последний вариант — «Решим сами / своё место»",
-  /Где встречаемся/.test(pp.question) && /^Surf Coffee · м\./.test(pp.options[0].text) && /Решим сами/.test(pp.options.at(-1).text) && pp.options.length <= 5 && ppR.ppoll.opts.at(-1) === "none", pp.options);
+  /где встречаемся/.test(pp.question) && /^Surf Coffee · м\./.test(pp.options[0].text) && /Решим сами/.test(pp.options.at(-1).text) && pp.options.length <= 5 && ppR.ppoll.opts.at(-1) === "none", pp.options);
 check("под опросом мест: подробнее о местах, «Назначить встречу», «Назад»",
   ["vc:", "fx:", "bk:"].every((p) => pp.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data.startsWith(p))), pp.reply_markup);
 await press(U.ann, `fx:${r1.id}`, mid);
@@ -254,7 +258,6 @@ check("«Изменить» снова открывает выбор с шага
 tid = await tpoll();
 await vote(U.ann, tid, [0]);
 await press(U.ann, `nx:${r1.id}`, mid);
-await press(U.ann, `pp:${r1.id}`, mid);
 await vote(U.ann, (await sql`select place from rounds where id = ${r1.id}`)[0].place.ppoll.id, [0]);
 await press(U.ann, `fx:${r1.id}`, mid);
 card = last("sendMessage"); cardId = mid; ct = plain(card.text);
@@ -372,11 +375,14 @@ globalThis.fetch = llmMock;
 { // живой прогон 16.12 (Тестовая 4): «я воскресенье, я со Строгино» + «С 14» — бот не видел времени
   const rb = new Bot({ sql, tg, now: () => t, env });
   await sql`delete from chat_log where round_id = ${r2.id}`;
+  await sql`update rounds set place = place - 'step' - 'tpoll' - 'ppoll' where id = ${r2.id}`;
+  void rb;
   await say(U.ann, "Я воскресенье, я со Строгино");
   await say(U.tai, "я тоже в воскресенье, метро генерала тюленева");
   await say(U.tai, "допустим с 14 часов");
   await say(U.ann, "С 14");
-  await rb.collect(G.id, U.ann);
+  check("правка по тестам 16.12: все отметившиеся написали время — варианты собраны сами, без кнопки",
+    !!(await sql`select 1 from events where type = 'auto_collect' and round_id = ${r2.id}`)[0]);
   check("живой прогон: «я воскресенье» + «С 14» отдельными сообщениями → Вс с 14:00 у обоих",
     /^Вс \d+ дек, 14:00–15:30 · могут все/.test(last("sendPoll").options[0].text), last("sendPoll").options);
 }
