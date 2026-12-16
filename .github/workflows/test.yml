@@ -1,0 +1,26 @@
+name: Bot regression checks
+on:
+  push:
+    branches: ["feature/taisia-menu-cuisine", main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sobralis-tested-bundle
+          path: dist/sobralis.bundle.ts
+          retention-days: 7
