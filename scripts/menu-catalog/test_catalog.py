@@ -13,11 +13,11 @@ class CatalogTests(unittest.TestCase):
         h,q=summary({'menu_groups':[{'category':'Мерч','examples':['Футболка']},{'category':'Без категории','examples':['Капучино','Круассан']}]})
         self.assertEqual(q,'published');self.assertIn('кофе',h);self.assertNotIn('категории',h);self.assertNotIn('футболка',h)
     def test_no_food_is_not_menu(self):
-        self.assertEqual(summary({'menu_groups':[{'category':'Аксессуары','examples':['Свечи']}]}),('меню не опубликовано','unpublished'))
+        self.assertEqual(summary({'menu_groups':[{'category':'Аксессуары','examples':['Свечи']}]}),('краткое меню пока не добавлено','unpublished'))
     def test_limited_is_distinct(self):
         self.assertEqual(summary({'menu_features':[{'id':'coffee_to_go','value':True}]}),('кофе с собой','limited'))
     def test_nothing_invented(self):
-        self.assertEqual(summary({}),('меню не опубликовано','unpublished'))
+        self.assertEqual(summary({}),('краткое меню пока не добавлено','unpublished'))
         self.assertIsNone(cuisine_key('no_cuisine'));self.assertIsNone(cuisine_key('national_cuisine'))
     def test_full_cafe_and_coffee(self):
         source={'categories':['Кафе'],'cuisine':[{'id':'italian_cuisine','name':'итальянская'}]}

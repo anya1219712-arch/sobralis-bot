@@ -76,7 +76,7 @@ def summary(data, prefer_drinks=False):
         value={'breakfast':'завтраки','business_lunch':'бизнес-ланчи','menu for children':'детское меню'}.get(flag)
         if value and value not in facts:facts.append(value)
     if facts:return ', '.join(facts[:4]),'limited'
-    return 'меню не опубликовано','unpublished'
+    return 'краткое меню пока не добавлено','unpublished'
 
 def kitchen(data,venue):
     if COFFEE_BRANDS.fullmatch(norm(venue['name'])):return False
