@@ -36,7 +36,7 @@ def cuisine_key(source_id):
     key={'authors':'author','meat':'bbq','sea':'seafood','home':'home','lean':'lean'}.get(raw,raw)
     return key if re.fullmatch(r'[a-z][a-z_]{0,21}',key) and key not in FORBIDDEN_CUISINE and key not in ['constructor','prototype'] else None
 
-def summary(data):
+def summary(data, prefer_drinks=False):
     groups=data.get('menu_groups') or []
     labels=[]
     for group in groups:
@@ -52,6 +52,10 @@ def summary(data):
             labels.append(category[0].lower()+category[1:])
     # Keep four useful food groups, or drinks for a coffee/bar menu, avoiding a long dish list.
     ordered=sorted(dict.fromkeys(labels),key=lambda x:RANK.get(x,18))
+    if prefer_drinks:
+        drinks=[x for x in ordered if re.search(r'кофе|чай|матча|какао|коктейл|пиво|сидр|вино|настойк|напитк',x)]
+        food=[x for x in ordered if x not in drinks]
+        ordered=drinks[:2]+food[:2]+drinks[2:]+food[2:]
     if ordered:return ', '.join(ordered[:4]),'published'
     examples=data.get('advertised_examples') or []
     if examples:
@@ -95,8 +99,8 @@ def build():
     for venue in rows:
         path=ROOT/'audit'/(str(venue['id'])+'.json')
         d=json.loads(path.read_text()) if path.exists() else {'status':'pending'}
-        highlights,status=summary(d)
         is_kitchen=kitchen(d,venue)
+        highlights,status=summary(d, prefer_drinks=venue.get('kind')=='bar' or (venue.get('kind')=='coffee' and not is_kitchen))
         not_food=norm(venue.get('category') or '') in NO_FOOD
         if not_food:highlights,status='меню питания не заявлено','not_food';is_kitchen=False
         keys=[]
