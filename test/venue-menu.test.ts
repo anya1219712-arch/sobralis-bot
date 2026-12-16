@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { MENU_PROFILES, venueMenu, menuLines, matchesCuisine, supportsCuisineFilter, selectedCuisine, isCuisineKey, browseKind, matchesVenueKind } from "../supabase/functions/sobralis/venue-menu.ts";
+import { MENU_PROFILES, venueMenu, menuLines, matchesCuisine, supportsCuisineFilter, selectedCuisine, isCuisineKey, browseKind, matchesVenueKind, matchesDiet, selectedDiet, isDietKey, dietNote } from "../supabase/functions/sobralis/venue-menu.ts";
 import { MENU_CATALOG, CATALOG_CUISINES } from "../supabase/functions/sobralis/venue-menu-catalog.ts";
 
 let count = 0;
@@ -46,4 +46,14 @@ test("кафе с кухней доступны отдельно от кофее
 test("чужой филиал не наследует сведения по совпавшему ID",()=>{const e=entries.find(([,x])=>x.y&&x.c.length&&!MENU_PROFILES.some(p=>p.aliases.includes(x.n)))!;const m=venueMenu({...input(e),maps_url:'https://yandex.ru/maps/org/other/999999999999/'})!;assert.equal(m.status,'unpublished');assert.deepEqual(m.cuisine_keys,[]);});
 test("переименованное место не наследует прошлое меню",()=>{const e=entries.find(([,x])=>x.y&&x.c.length)!;assert.equal(venueMenu({...input(e),name:'Совсем другое место'})!.status,'unpublished');});
 test("неопубликованное меню и не пищевые места обозначены явно",()=>{for(const e of entries.filter(([,x])=>x.q==='unpublished'||x.q==='not_food')){const m=venueMenu(input(e))!;assert.ok(['unpublished','not_food','network'].includes(m.status!));if(m.status!=='network')assert.match(m.highlights,/пока не добавлено|не заявлено/);}});
+test("веганские позиции входят в вегетарианский фильтр",()=>{const v=input(entries.find(([,x])=>x.d?.includes('vegan'))!);assert.ok(matchesDiet(v,'vegan'));assert.ok(matchesDiet(v,'vegetarian'));});
+test("вегетарианское не означает веганское",()=>{const v=input(entries.find(([,x])=>x.d?.includes('vegetarian')&&!x.d.includes('vegan'))!);assert.ok(matchesDiet(v,'vegetarian'));assert.equal(matchesDiet(v,'vegan'),false);});
+test("фильтр позиций доступен и в кофейнях",()=>{const v=input(entries.find(([,x])=>x.b==='coffee'&&x.d?.includes('vegan'))!);assert.ok(matchesDiet(v,'vegan'));assert.equal(supportsCuisineFilter('coffee'),false);assert.equal(selectedDiet({diet:'vegan'}),'vegan');});
+test("неизвестное меню не получает диетическую отметку",()=>assert.equal(matchesDiet({id:999999,name:'Тестовое кафе',category:'кафе'},'vegan'),false));
+test("диетические отметки не передаются чужому филиалу",()=>{const e=entries.find(([,x])=>x.y&&x.d?.length)!;assert.equal(matchesDiet({...input(e),maps_url:'https://yandex.ru/maps/org/other/99999999999/'},'vegetarian'),false);});
+test("новое меню сети не наследует диетические отметки по имени",()=>assert.equal(matchesDiet({name:'Surf Coffee x Rock'},'vegan'),false));
+test("служебные и неизвестные значения диеты игнорируются",()=>{for(const key of ['constructor','__proto__','lenten',null,7])assert.equal(isDietKey(key),false);assert.equal(selectedDiet({diet:'constructor'}),null);});
+test("изменение ответа не меняет отметки каталога",()=>{const e=entries.find(([,x])=>x.d?.includes('vegan'))!,v=input(e),m=venueMenu(v)!;m.diet_keys!.length=0;assert.ok(matchesDiet(v,'vegan'));});
+test("все отметки имеют допустимый формат и источник конкретного места",()=>{for(const [,x] of entries){for(const key of x.d??[])assert.ok(isDietKey(key));if(x.d?.length)assert.match(x.y,/^\d+$/);if(x.d?.includes('vegan'))assert.ok(x.d.includes('vegetarian'));}});
+test("пометка говорит о позициях, а не всём заведении",()=>{const m=venueMenu(input(entries.find(([,x])=>x.d?.includes('vegan'))!))!;assert.equal(dietNote(m),'🌱 Есть веганское');assert.match(menuLines(m),/Есть веганское/);assert.ok(menuLines(m).trim().split('\n').length<=2);});
 console.log(`\n${count} проверок меню и кухни: успешно`);

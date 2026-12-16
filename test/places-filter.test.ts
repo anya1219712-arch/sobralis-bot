@@ -5,19 +5,19 @@ import vm from "node:vm";
 // Выполняем фактический script страницы. DOM-заглушка нужна только для кнопок и текста.
 const source=readFileSync(new URL('../docs/places.html',import.meta.url),'utf8').match(/<script>([\s\S]*?)<\/script>/)![1];
 const rows=[
- {name:'Вилла Паста',kind:'restaurant',price_level:3,menu_info:{cuisine_keys:['italian','european'],label:'Кухня',cuisine:'итальянская и европейская',highlights:'паста, пицца',url:'https://villa-pasta.ru/menu'}},
+ {name:'Вилла Паста',kind:'restaurant',price_level:3,menu_info:{diet_keys:['vegetarian','vegan'],cuisine_keys:['italian','european'],label:'Кухня',cuisine:'итальянская и европейская',highlights:'паста, пицца',url:'https://villa-pasta.ru/menu'}},
  {name:'Джонджоли',kind:'restaurant',price_level:1,menu_info:{cuisine_keys:['georgian'],label:'Кухня',cuisine:'грузинская',highlights:'хинкали, хачапури',url:'https://ch1ef.ru/restaurants'}},
  {name:'Ресторан без данных',kind:'restaurant',price_level:1},
- {name:'Surf Coffee',kind:'coffee',price_level:1,menu_info:{cuisine_keys:[],label:'Специализация',cuisine:'кофе',highlights:'напитки',url:'https://surfmenu.ru/'}},
+ {name:'Surf Coffee',kind:'coffee',price_level:1,menu_info:{diet_keys:['vegetarian','vegan'],cuisine_keys:[],label:'Специализация',cuisine:'кофе',highlights:'напитки',url:'https://surfmenu.ru/'}},
  {name:'Дринкит',kind:'coffee',price_level:1},
  {name:'Casa Agave',kind:'bar',price_level:2,menu_info:{cuisine_keys:['mexican'],label:'Кухня',cuisine:'мексиканская',highlights:'тако, начос',url:'https://casa-agave.ru/menu/'}},
- {name:'Кафе с едой',kind:'coffee',browse_kind:'cafe',price_level:1,menu_info:{cuisine_keys:['russian'],cuisine_names:['Русская'],label:'Кухня',cuisine:'русская',highlights:'супы, салаты',url:'https://example.org/menu'}}
+ {name:'Кафе с едой',kind:'coffee',browse_kind:'cafe',price_level:1,menu_info:{diet_keys:['vegetarian'],cuisine_keys:['russian'],cuisine_names:['Русская'],label:'Кухня',cuisine:'русская',highlights:'супы, салаты',url:'https://example.org/menu'}}
 ].map((v,i)=>({...v,id:i+1,rating_n:0,ya_reviews:0,metro:'Тест',origin:'yandex'}));
 function page(search=''){
  const els=new Map<string,any>();
  const el=(id:string)=>{if(!els.has(id))els.set(id,{innerHTML:'',textContent:'',hidden:true,querySelectorAll(){return this.buttons=this.innerHTML.includes('<button')?[...this.innerHTML.matchAll(/data-k="([^"]*)"/g)].map((m:any)=>({dataset:{k:m[1]},onclick:null})):[];}});return els.get(id);};
  const ctx=vm.createContext({document:{getElementById:el},location:{search},URLSearchParams,fetch:()=>Promise.resolve({json:()=>Promise.resolve(rows)}),console});
- vm.runInContext(source,ctx);return {el,ctx,choose(id:string,key:string){if(id==='cuisines'){assert.ok(el(id).innerHTML.includes(`value="${key}"`));el(id).value=key;el(id).onchange();return;}const b=el(id).buttons.find((b:any)=>b.dataset.k===key);assert.ok(b,`Missing ${id}:${key}`);b.onclick();}};
+ vm.runInContext(source,ctx);return {el,ctx,choose(id:string,key:string){if(id==='cuisines'||id==='diets'){assert.ok(el(id).innerHTML.includes(`value="${key}"`));el(id).value=key;el(id).onchange();return;}const b=el(id).buttons.find((b:any)=>b.dataset.k===key);assert.ok(b,`Missing ${id}:${key}`);b.onclick();}};
 }
 const flush=()=>new Promise(r=>setImmediate(r));
 let n=0;function check(name:string,fn:()=>void){fn();n++;console.log('✅ страница: '+name);}
@@ -47,4 +47,18 @@ p.choose('cuisines','russian');
 check('кухни из API доступны кафе',()=>assert.match(p.el('grid').innerHTML,/Кафе с едой/));
 const dynamic=page('?kind=cafe&cuisine=russian');await flush();
 check('новая кухня передаётся по ссылке',()=>{assert.match(dynamic.el('grid').innerHTML,/Кафе с едой/);assert.equal(dynamic.el('cuisines').value,'russian');});
+const d=page('?diet=vegan');await flush();
+check('веганский фильтр исключает неизвестные места',()=>{assert.match(d.el('grid').innerHTML,/Вилла Паста|Surf Coffee/);assert.doesNotMatch(d.el('grid').innerHTML,/Ресторан без данных|Дринкит|Кафе с едой/);});
+d.choose('kinds','coffee');
+check('кофейни с веганскими позициями доступны отдельно от кухни',()=>{assert.ok(d.el('cuisine-filter').hidden);assert.equal(d.el('diet-filter').hidden,false);assert.match(d.el('grid').innerHTML,/Surf Coffee/);assert.doesNotMatch(d.el('grid').innerHTML,/Дринкит/);});
+d.choose('kinds','restaurant');d.choose('cuisines','italian');d.choose('prices','1');
+check('пустая комбинация диеты, кухни и бюджета имеет сброс',()=>{assert.match(d.el('grid').innerHTML,/Любые позиции/);assert.equal(d.el('diet-filter').hidden,false);assert.match(d.el('diets').innerHTML,/value=""/);});
+d.choose('diets','');d.choose('cuisines','');
+check('сброс диеты и кухни сохраняет бюджет',()=>{assert.match(d.el('grid').innerHTML,/Ресторан без данных/);assert.doesNotMatch(d.el('grid').innerHTML,/Вилла Паста/);});
+const veg=page('?diet=vegetarian');await flush();
+check('вегетарианский фильтр включает веганские позиции',()=>{assert.match(veg.el('grid').innerHTML,/Вилла Паста/);assert.match(veg.el('grid').innerHTML,/Кафе с едой/);});
+const badDiet=page('?diet=constructor');await flush();
+check('неверный параметр диеты игнорируется',()=>assert.match(badDiet.el('grid').innerHTML,/Ресторан без данных/));
+const onlyVeg=page('?kind=cafe&diet=vegan');await flush();
+check('вегетарианское кафе не выдаётся как веганское',()=>assert.doesNotMatch(onlyVeg.el('grid').innerHTML,/В меню: супы/));
 console.log(`${n} проверок фильтра страницы: успешно`);
