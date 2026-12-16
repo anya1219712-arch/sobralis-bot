@@ -182,6 +182,14 @@ const car3 = [...out].reverse().find((o) => o.method === "editMessageText" && o.
 check("голос за место виден в карусели, карусель не закрывается", car3.message_id === carId && /За это место · 1 — Anna/.test(plain(car3.text)), car3.text);
 await press(U.tai, `vp:${r1.id}:${surfId}:0`, carId);
 await press(GU, `pn:${r1.id}`, sumId);
+{ // «Место решим сами» → свободное поле: куда идём (кино, парк, свой адрес)
+  const ask = [...out].reverse().find((o) => o.method === "sendMessage" && /Своё место/.test(plain(o.text ?? "")));
+  check("правка по тестам: после «Место решим сами» бот спрашивает, куда идёте (кино, парк)", !!ask && /Ответьте на это сообщение/.test(plain(ask.text)), ask?.text);
+  const askId = (await sql`select data from sessions where key = ${`ownplace:${G.id}`}`)[0]?.data?.id;
+  await bot.handleUpdate({ message: { message_id: ++umid, chat: G, from: GU, text: "Кино Октябрь, зал 3", reply_to_message: { message_id: askId, from: { id: 999, is_bot: true, username: "sobralis_meet_bot" } } } });
+  const pl0 = (await sql`select place from rounds where id = ${r1.id}`)[0].place;
+  check("правка по тестам: ответ сохраняется как своё место и виден в сводке", pl0.own === "Кино Октябрь, зал 3" && /Своё место · Кино Октябрь, зал 3/.test(plain(await bot.summaryText(r1.id))), pl0);
+}
 await press(U.ali, `ts:${r1.id}:1`, sumId);
 check("пока не проголосовали все, встреча не назначена", (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting");
 await press(U.ali, `vp:${r1.id}:${surfId}:0`, carId);
