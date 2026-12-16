@@ -7,6 +7,7 @@ import { linkSig, b64url } from "../supabase/functions/sobralis/calendar.ts";
 import { runBookingChecks } from "./booking.checks.ts";
 import { runMenuChecks } from "./menu.checks.ts";
 import { runCuisineFilterChecks } from "./cuisine-filter.checks.ts";
+import { runDietFilterChecks } from "./diet-filter.checks.ts";
 
 const dir = "/tmp/sobralis-pg"; rmSync(dir, { recursive: true, force: true });
 const pg = new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: 54329, persistent: false,
@@ -677,6 +678,7 @@ check("метрики v3 считаются из таблиц", met.metrics.find
 await runBookingChecks(sql, check);
 await runMenuChecks(sql, bot, out, check);
 await runCuisineFilterChecks(sql, bot, out, check);
+await runDietFilterChecks(sql, bot, out, check);
 
 console.log(`\n${ok} ок, ${fail} ошибок`);
 await sql.end(); await pg.stop();
