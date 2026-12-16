@@ -4,15 +4,19 @@
 import postgres from "npm:postgres@3.4.5";
 
 // supabase/functions/sobralis/venue-menu.ts
+var CUISINES = { italian: "\u0418\u0442\u0430\u043B\u044C\u044F\u043D\u0441\u043A\u0430\u044F", european: "\u0415\u0432\u0440\u043E\u043F\u0435\u0439\u0441\u043A\u0430\u044F", bbq: "\u041C\u044F\u0441\u043D\u0430\u044F / \u0431\u0430\u0440\u0431\u0435\u043A\u044E", georgian: "\u0413\u0440\u0443\u0437\u0438\u043D\u0441\u043A\u0430\u044F", mexican: "\u041C\u0435\u043A\u0441\u0438\u043A\u0430\u043D\u0441\u043A\u0430\u044F", chinese: "\u041A\u0438\u0442\u0430\u0439\u0441\u043A\u0430\u044F" };
+var isCuisineKey = (key) => typeof key === "string" && Object.hasOwn(CUISINES, key);
+var supportsCuisineFilter = (kind) => kind === "restaurant" || kind === "bar";
+var selectedCuisine = (place) => supportsCuisineFilter(place.kind) && isCuisineKey(place.cuisine) ? place.cuisine : null;
 var MENU_PROFILES = [
-  { aliases: ["Surf Coffee"], surf: true, label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435 \u0438 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", highlights: "\u043A\u043E\u0444\u0435, \u0447\u0430\u0439, \u0444\u0440\u0443\u043A\u0442\u043E\u0432\u044B\u0435 \u0438 \u043C\u043E\u043B\u043E\u0447\u043D\u044B\u0435 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", url: "https://surfmenu.ru/", checked_on: "2026-12-17", scope: "network" },
-  { aliases: ["Skuratov Coffee", "Skuratov \u043D\u0430 \u0423\u0441\u0438\u0435\u0432\u0438\u0447\u0430", "\u0421\u043A\u0443\u0440\u0430\u0442\u043E\u0432", "\u0421\u043A\u0443\u0440\u0430\u0442\u043E\u0432 \u043A\u043E\u0444\u0435"], label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435 \u0438 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", highlights: "\u043A\u043E\u0444\u0435, \u0430\u0432\u0442\u043E\u0440\u0441\u043A\u0438\u0435 \u0440\u0430\u0444\u044B, \u043C\u0430\u0442\u0447\u0430 \u0438 \u043A\u0430\u043A\u0430\u043E", url: "https://skuratovcoffee.ru/msk/menu", checked_on: "2026-12-17", scope: "network" },
-  { aliases: ["Villa Pasta", "\u0412\u0438\u043B\u043B\u0430 \u041F\u0430\u0441\u0442\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u0438\u0442\u0430\u043B\u044C\u044F\u043D\u0441\u043A\u0430\u044F \u0438 \u0435\u0432\u0440\u043E\u043F\u0435\u0439\u0441\u043A\u0430\u044F", highlights: "\u043F\u0430\u0441\u0442\u0430, \u043F\u0438\u0446\u0446\u0430, \u0433\u043E\u0440\u044F\u0447\u0438\u0435 \u0431\u043B\u044E\u0434\u0430", url: "https://villa-pasta.ru/menu", checked_on: "2026-12-17", scope: "network" },
-  { aliases: ["Frank by \u0411\u0430\u0441\u0442\u0430", "FRANK by BASTA", "\u0424\u0440\u044D\u043D\u043A \u0431\u0430\u0439 \u0411\u0430\u0441\u0442\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043C\u044F\u0441\u043D\u0430\u044F, \u0431\u0430\u0440\u0431\u0435\u043A\u044E", highlights: "\u0440\u0451\u0431\u0440\u0430, \u0431\u0443\u0440\u0433\u0435\u0440\u044B, \u043A\u0443\u0440\u0438\u043D\u044B\u0435 \u043A\u0440\u044B\u043B\u044C\u044F", url: "https://frankmeat.ru/menu", checked_on: "2026-12-17", scope: "network" },
-  { aliases: ["\u0414\u0436\u043E\u043D\u0434\u0436\u043E\u043B\u0438"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u0433\u0440\u0443\u0437\u0438\u043D\u0441\u043A\u0430\u044F", highlights: "\u0445\u0438\u043D\u043A\u0430\u043B\u0438, \u0445\u0430\u0447\u0430\u043F\u0443\u0440\u0438, \u0431\u043B\u044E\u0434\u0430 \u043D\u0430 \u043C\u0430\u043D\u0433\u0430\u043B\u0435", url: "https://ch1ef.ru/restaurants", checked_on: "2026-12-17", scope: "network" },
-  { aliases: ["Casa Agave", "\u041A\u0430\u0441\u0430 \u0410\u0433\u0430\u0432\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043C\u0435\u043A\u0441\u0438\u043A\u0430\u043D\u0441\u043A\u0430\u044F", highlights: "\u0442\u0430\u043A\u043E, \u0431\u0443\u0440\u0440\u0438\u0442\u043E, \u043D\u0430\u0447\u043E\u0441", url: "https://casa-agave.ru/menu/", checked_on: "2026-12-17", scope: "venue" },
-  { aliases: ["\u0427\u0438\u0445\u043E", "Chiho"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043A\u0438\u0442\u0430\u0439\u0441\u043A\u0430\u044F", highlights: "\u043B\u0430\u043F\u0448\u0430, \u0440\u0438\u0441, \u0441\u0443\u043F\u044B \u0438 \u0437\u0430\u043A\u0443\u0441\u043A\u0438", url: "https://chiho.ru/", checked_on: "2026-12-17", scope: "network" },
-  { aliases: ["\u041A\u043E\u0444\u0435\u043C\u0430\u043D\u0438\u044F", "Coffeemania"], label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435\u0439\u043D\u044F-\u0440\u0435\u0441\u0442\u043E\u0440\u0430\u043D", highlights: "\u043A\u043E\u0444\u0435, \u0437\u0430\u0432\u0442\u0440\u0430\u043A\u0438, \u0434\u0435\u0441\u0435\u0440\u0442\u044B", url: "https://coffeemania.ru/menu", checked_on: "2026-12-17", scope: "network" }
+  { cuisine_keys: [], aliases: ["Surf Coffee"], surf: true, label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435 \u0438 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", highlights: "\u043A\u043E\u0444\u0435, \u0447\u0430\u0439, \u0444\u0440\u0443\u043A\u0442\u043E\u0432\u044B\u0435 \u0438 \u043C\u043E\u043B\u043E\u0447\u043D\u044B\u0435 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", url: "https://surfmenu.ru/", checked_on: "2026-12-17", scope: "network" },
+  { cuisine_keys: [], aliases: ["Skuratov Coffee", "Skuratov \u043D\u0430 \u0423\u0441\u0438\u0435\u0432\u0438\u0447\u0430", "\u0421\u043A\u0443\u0440\u0430\u0442\u043E\u0432", "\u0421\u043A\u0443\u0440\u0430\u0442\u043E\u0432 \u043A\u043E\u0444\u0435"], label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435 \u0438 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", highlights: "\u043A\u043E\u0444\u0435, \u0430\u0432\u0442\u043E\u0440\u0441\u043A\u0438\u0435 \u0440\u0430\u0444\u044B, \u043C\u0430\u0442\u0447\u0430 \u0438 \u043A\u0430\u043A\u0430\u043E", url: "https://skuratovcoffee.ru/msk/menu", checked_on: "2026-12-17", scope: "network" },
+  { cuisine_keys: ["italian", "european"], aliases: ["Villa Pasta", "\u0412\u0438\u043B\u043B\u0430 \u041F\u0430\u0441\u0442\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u0438\u0442\u0430\u043B\u044C\u044F\u043D\u0441\u043A\u0430\u044F \u0438 \u0435\u0432\u0440\u043E\u043F\u0435\u0439\u0441\u043A\u0430\u044F", highlights: "\u043F\u0430\u0441\u0442\u0430, \u043F\u0438\u0446\u0446\u0430, \u0433\u043E\u0440\u044F\u0447\u0438\u0435 \u0431\u043B\u044E\u0434\u0430", url: "https://villa-pasta.ru/menu", checked_on: "2026-12-17", scope: "network" },
+  { cuisine_keys: ["bbq"], aliases: ["Frank by \u0411\u0430\u0441\u0442\u0430", "FRANK by BASTA", "\u0424\u0440\u044D\u043D\u043A \u0431\u0430\u0439 \u0411\u0430\u0441\u0442\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043C\u044F\u0441\u043D\u0430\u044F, \u0431\u0430\u0440\u0431\u0435\u043A\u044E", highlights: "\u0440\u0451\u0431\u0440\u0430, \u0431\u0443\u0440\u0433\u0435\u0440\u044B, \u043A\u0443\u0440\u0438\u043D\u044B\u0435 \u043A\u0440\u044B\u043B\u044C\u044F", url: "https://frankmeat.ru/menu", checked_on: "2026-12-17", scope: "network" },
+  { cuisine_keys: ["georgian"], aliases: ["\u0414\u0436\u043E\u043D\u0434\u0436\u043E\u043B\u0438"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u0433\u0440\u0443\u0437\u0438\u043D\u0441\u043A\u0430\u044F", highlights: "\u0445\u0438\u043D\u043A\u0430\u043B\u0438, \u0445\u0430\u0447\u0430\u043F\u0443\u0440\u0438, \u0431\u043B\u044E\u0434\u0430 \u043D\u0430 \u043C\u0430\u043D\u0433\u0430\u043B\u0435", url: "https://ch1ef.ru/restaurants", checked_on: "2026-12-17", scope: "network" },
+  { cuisine_keys: ["mexican"], aliases: ["Casa Agave", "\u041A\u0430\u0441\u0430 \u0410\u0433\u0430\u0432\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043C\u0435\u043A\u0441\u0438\u043A\u0430\u043D\u0441\u043A\u0430\u044F", highlights: "\u0442\u0430\u043A\u043E, \u0431\u0443\u0440\u0440\u0438\u0442\u043E, \u043D\u0430\u0447\u043E\u0441", url: "https://casa-agave.ru/menu/", checked_on: "2026-12-17", scope: "venue" },
+  { cuisine_keys: ["chinese"], aliases: ["\u0427\u0438\u0445\u043E", "Chiho"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043A\u0438\u0442\u0430\u0439\u0441\u043A\u0430\u044F", highlights: "\u043B\u0430\u043F\u0448\u0430, \u0440\u0438\u0441, \u0441\u0443\u043F\u044B \u0438 \u0437\u0430\u043A\u0443\u0441\u043A\u0438", url: "https://chiho.ru/", checked_on: "2026-12-17", scope: "network" },
+  { cuisine_keys: [], aliases: ["\u041A\u043E\u0444\u0435\u043C\u0430\u043D\u0438\u044F", "Coffeemania"], label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435\u0439\u043D\u044F-\u0440\u0435\u0441\u0442\u043E\u0440\u0430\u043D", highlights: "\u043A\u043E\u0444\u0435, \u0437\u0430\u0432\u0442\u0440\u0430\u043A\u0438, \u0434\u0435\u0441\u0435\u0440\u0442\u044B", url: "https://coffeemania.ru/menu", checked_on: "2026-12-17", scope: "network" }
 ];
 var norm = (value) => value.normalize("NFKC").toLowerCase().replace(/ё/g, "\u0435").replace(/[®™«»“”"']/g, "").replace(/\s+/g, " ").trim();
 var escape2 = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -22,7 +26,10 @@ function venueMenu(venue) {
   const profile = MENU_PROFILES.find((p) => p.aliases.some((alias) => norm(alias) === name) || p.surf && /^surf coffee [xх×] .+$/u.test(name));
   if (!profile) return null;
   const { aliases: _aliases, surf: _surf, ...menu } = profile;
-  return { ...menu };
+  return { ...menu, cuisine_keys: [...menu.cuisine_keys] };
+}
+function matchesCuisine(venue, key) {
+  return venueMenu(venue)?.cuisine_keys.includes(key) ?? false;
 }
 function menuLines(menu) {
   if (!menu) return "";
@@ -1628,6 +1635,19 @@ ${this.peopleLine(ps)}
     const place = r.place ?? {};
     const rule = await this.priceRule(r.id, place);
     const ids = (await this.candidates(r.id, place)).slice(0, 4);
+    if (selectedCuisine(place) && !ids.length) {
+      await this.dropStep(m.chat_id, place);
+      await this.sql`delete from votes where round_id = ${r.id} and kind = 'place'`;
+      place.step = "place";
+      const sent = await this.send(
+        m.chat_id,
+        "\u041F\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0439 \u043A\u0443\u0445\u043D\u0435 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\u0443 \u043C\u0435\u0441\u0442 \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C. \u0421\u0431\u0440\u043E\u0441\u044C\u0442\u0435 \u043A\u0443\u0445\u043D\u044E \u0438\u043B\u0438 \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u0435 \u0431\u044E\u0434\u0436\u0435\u0442.",
+        this.kb([[["\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F", `cu:${r.id}:all`]], [["\u21A9\uFE0F \u041D\u0430\u0437\u0430\u0434: \u0432\u0440\u0435\u043C\u044F", `bk:${r.id}`]]])
+      );
+      place.stepmsg = sent.message_id;
+      await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+      return;
+    }
     const vs = ids.length ? await this.sql`select * from venues where id in ${this.sql(ids)}` : [];
     const ordered = ids.map((id) => vs.find((v) => v.id === id)).filter(Boolean);
     const showCheck = rule.v2 && place.payer !== "org";
@@ -1637,6 +1657,7 @@ ${this.peopleLine(ps)}
     place.step = "place";
     await this.sql`delete from votes where round_id = ${r.id} and kind = 'place'`;
     const prefs = rule.v2 ? [...place.payer === "org" ? [] : [["\u270F\uFE0F \u041C\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u0442\u0430\u0439\u043D\u043E", `bm:${r.id}`]], ["\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", `pd:${r.id}`]] : [["\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442", `pd:${r.id}`]];
+    if ((await this.cuisineChoices(r.id, place)).length) prefs.push([`\u041A\u0443\u0445\u043D\u044F: ${selectedCuisine(place) ? CUISINES[selectedCuisine(place)] : "\u043B\u044E\u0431\u0430\u044F"}`, `cu:${r.id}:open`]);
     const poll = await this.sendPoll({
       chat_id: m.chat_id,
       question: `${slotText(ws(r), r.picked_slot)} \xB7 \u0433\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u043C\u0441\u044F? \u041E\u0442\u043C\u0435\u0442\u044C\u0442\u0435 \u0432\u0441\u0435 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u043C\u0435\u0441\u0442\u0430`.slice(0, 300),
@@ -1904,6 +1925,12 @@ ${det.join("\n\n")}</blockquote>`;
     const place = r.place ?? {};
     const all = await this.candidates(r.id, place);
     const rule = await this.priceRule(r.id, place);
+    if (!all.length && selectedCuisine(place)) return this.cuisinePanel(
+      r.id,
+      messageId,
+      "\u041F\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0439 \u043A\u0443\u0445\u043D\u0435 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\u0443 \u043C\u0435\u0441\u0442 \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C. \u041C\u043E\u0436\u043D\u043E \u0441\u0431\u0440\u043E\u0441\u0438\u0442\u044C \u043A\u0443\u0445\u043D\u044E \u0438 \u043F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u044C \u0432\u044B\u0431\u043E\u0440.",
+      [[["\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F", `cu:${r.id}:all`]], [["\u041A \u0432\u044B\u0431\u043E\u0440\u0443 \u043A\u0443\u0445\u043D\u0438", `cu:${r.id}:open`]]]
+    );
     if (!all.length) throw new UserError(place.kind === "top" ? "\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043E\u0446\u0435\u043D\u043E\u043A \u043E\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439 \u2014 \u0440\u0435\u0439\u0442\u0438\u043D\u0433 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0432\u044B\u0445 \u0432\u0441\u0442\u0440\u0435\u0447." : rule.cap ? place.payer === "org" ? "\u0420\u044F\u0434\u043E\u043C \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0442\u0438\u043F \u043C\u0435\u0441\u0442\u0430 \u0438\u043B\u0438 \xAB\u041C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438\xBB." : "\u041F\u043E\u0434 \u0431\u044E\u0434\u0436\u0435\u0442\u044B \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u043E\u0432 \u0440\u044F\u0434\u043E\u043C \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C. \u0415\u0441\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u044B \u043D\u0430 \u0431\u043E\u043B\u044C\u0448\u0435\u0435 \u2014 \u043F\u043E\u043C\u0435\u043D\u044F\u0439\u0442\u0435 \u0441\u0432\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \u043A\u043D\u043E\u043F\u043A\u043E\u0439 \xAB\u270F\uFE0F \u0411\u044E\u0434\u0436\u0435\u0442\xBB, \u044D\u0442\u043E \u0432\u0438\u0434\u043D\u043E \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u043C." : place.price ? "\u0412 \u044D\u0442\u043E\u043C \u0446\u0435\u043D\u043E\u0432\u043E\u043C \u0441\u0435\u0433\u043C\u0435\u043D\u0442\u0435 \u0440\u044F\u0434\u043E\u043C \u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C \u2014 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442." : "\u041F\u043E\u0434\u0431\u043E\u0440\u043A\u0430 \u043C\u0435\u0441\u0442 \u043F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u0430.");
     const limit = Math.max(12, place.limit ?? 12);
     const ids = all.slice(0, limit);
@@ -1935,10 +1962,12 @@ ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u20
 <a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a>` + (menu ? ` \xB7 <a href="${esc2(menu.url)}">${menu.scope === "network" ? "\u041C\u0435\u043D\u044E \u0441\u0435\u0442\u0438" : "\u041F\u043E\u043B\u043D\u043E\u0435 \u043C\u0435\u043D\u044E"}</a>` : rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` \xB7 <a href="${esc2(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">\u041C\u0435\u043D\u044E \u043D\u0430 \u041A\u0430\u0440\u0442\u0430\u0445</a>` : "") + (v.origin === "yandex" ? "" : ` \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc2(v.source_url)}">${esc2(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
     const more = all.length > ids.length;
     const fullUrl = this.env.placesUrl ? this.placesLink(place, rule.cap) : null;
+    const cuisines = await this.cuisineChoices(r.id, place);
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "\u25C0\uFE0F", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "\u25B6\uFE0F", callback_data: `vc:${r.id}:${i + 1}` }],
       ...place.step ? [] : [[{ text: `\u{1F44D} \u0413\u043E\u043B\u043E\u0441\u0443\u044E \u0437\u0430 \u044D\u0442\u043E \u043C\u0435\u0441\u0442\u043E${voters.length ? ` \xB7 ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }]],
       Object.entries({ "": "\u0412\u0441\u0435", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `\u2713 ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
+      ...cuisines.length || selectedCuisine(place) ? [[{ text: `\u041A\u0443\u0445\u043D\u044F: ${selectedCuisine(place) ? CUISINES[selectedCuisine(place)] : "\u043B\u044E\u0431\u0430\u044F"}`, callback_data: `cu:${r.id}:open` }]] : [],
       rule.v2 ? place.payer === "org" ? [] : [{ text: "\u270F\uFE0F \u041C\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442 \xB7 \u0432\u0438\u0434\u043D\u043E \u0442\u043E\u043B\u044C\u043A\u043E \u043C\u043D\u0435", callback_data: `bm:${r.id}` }] : Object.entries({ "": "\u041B\u044E\u0431\u043E\u0439 \u0431\u044E\u0434\u0436\u0435\u0442", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `\u2713 ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [
         { text: place.kind === "top" ? "\u2713 \u2B50 \u0422\u043E\u043F \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439" : "\u2B50 \u0422\u043E\u043F \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439", callback_data: `vk:${r.id}:top` },
@@ -1991,10 +2020,12 @@ ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u20
         and (${cap}::int is null or v.price_level is null or v.price_level <= ${cap})
         order by vr.place desc, vr.n desc limit 100`).map((x) => x.id);
     }
-    const all = await this.sql`select * from venues where is_active and city = 'Москва'
+    const rows = await this.sql`select * from venues where is_active and city = 'Москва'
       and (${place.kind ?? null}::text is null or kind = ${place.kind ?? null})
       and (${exact}::int is null or price_level = ${exact})
       and (${cap}::int is null or price_level is null or price_level <= ${cap})`;
+    const cuisine = selectedCuisine(place);
+    const all = cuisine ? rows.filter((v) => matchesCuisine(v, cuisine)) : rows;
     const ranked0 = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? void 0, place.vibe ?? void 0))).filter((x) => !place.mid || x.km <= 8).slice(0, 150);
     const ranked = (cap ? [...ranked0.filter((x) => x.venue.price_level != null), ...ranked0.filter((x) => x.venue.price_level == null)] : ranked0).map((x) => x.venue.id);
     const mentioned = (place.mentioned ?? []).map((x) => x.id).filter((id) => !!id && ranked.includes(id));
@@ -2009,10 +2040,38 @@ ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u20
     }
     if (place.center) q.set("near", place.center);
     if (place.kind) q.set("kind", place.kind);
+    const cuisine = selectedCuisine(place);
+    if (cuisine) q.set("cuisine", cuisine);
     if (cap) q.set("maxprice", String(cap));
     else if (place.price) q.set("price", String(place.price));
     const s = q.toString();
     return `${this.env.placesUrl}${s ? `?${s}` : ""}`;
+  }
+  /** Кухни только из подтверждённых данных в текущей подборке, с учётом бюджета и района. */
+  async cuisineChoices(roundId, place) {
+    if (!supportsCuisineFilter(place.kind)) return [];
+    const ids = await this.candidates(roundId, { ...place, cuisine: null });
+    if (!ids.length) return [];
+    const rows = await this.sql`select name from venues where id in ${this.sql(ids)}`;
+    return Object.entries(CUISINES).map(([key, title]) => [key, title, rows.filter((v) => matchesCuisine(v, key)).length]).filter((x) => x[2] > 0);
+  }
+  /** Панель занимает то же сообщение карусели; опрос Telegram никогда не редактируется как текст. */
+  async cuisinePanel(roundId, messageId, text, rows) {
+    const { r, m } = await this.roundCtx(roundId);
+    const kb = this.kb(rows);
+    if (messageId) return this.edit(m.chat_id, messageId, text, kb);
+    const prev = await this.session(`car:${r.id}`);
+    if (prev?.id) await this.del(m.chat_id, prev.id);
+    const sent = await this.sendTemp(m.chat_id, r.id, text, kb);
+    await this.setSession(`car:${r.id}`, { id: sent.message_id });
+    return sent;
+  }
+  async cuisineMenu(roundId, messageId) {
+    const { r } = await this.roundCtx(roundId);
+    const place = r.place ?? {}, choices = await this.cuisineChoices(r.id, place);
+    const rows = choices.map(([key, title, n]) => [[`${selectedCuisine(place) === key ? "\u2713 " : ""}${title} \xB7 ${n}`, `cu:${r.id}:${key}`]]);
+    rows.push([[`${selectedCuisine(place) ? "" : "\u2713 "}\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F`, `cu:${r.id}:all`]], [["\u21A9\uFE0F \u041A \u043C\u0435\u0441\u0442\u0430\u043C", `cu:${r.id}:back`]]);
+    return this.cuisinePanel(r.id, messageId, "\u041A\u0443\u0445\u043D\u044F\n\n\u0424\u0438\u043B\u044C\u0442\u0440 \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043C\u0435\u0441\u0442\u0430 \u0441 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u043C\u0438 \u0441\u0432\u0435\u0434\u0435\u043D\u0438\u044F\u043C\u0438 \u043E \u043A\u0443\u0445\u043D\u0435. \xAB\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F\xBB \u0432\u0435\u0440\u043D\u0451\u0442 \u0432\u0441\u0435 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u044B.", rows);
   }
   // ---------- кнопки ----------
   // deno-lint-ignore no-explicit-any
@@ -2201,12 +2260,55 @@ ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u20
         await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
         return this.renderSummary(r.id);
       }
+      case "cu":
+      case "ca": {
+        if (chatId !== m.chat_id || !isMember) return this.answer(cb.id, "\u0424\u0438\u043B\u044C\u0442\u0440 \u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0430\u043C \u0432 \u0447\u0430\u0442\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438", true);
+        if (r.status !== "collecting") return this.answer(cb.id, "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u0443\u0436\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430. \u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0438", true);
+        const place = r.place ?? {};
+        if (!supportsCuisineFilter(place.kind) && b !== "all") return this.answer(cb.id, "\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0440\u0435\u0441\u0442\u043E\u0440\u0430\u043D\u044B \u0438\u043B\u0438 \u0431\u0430\u0440\u044B. \u0414\u043B\u044F \u043A\u043E\u0444\u0435\u0435\u043D \u0444\u0438\u043B\u044C\u0442\u0440\u0430 \u043F\u043E \u043A\u0443\u0445\u043D\u0435 \u043D\u0435\u0442", true);
+        const car = await this.session(`car:${r.id}`);
+        const cardId = car?.id === msgId ? msgId : null;
+        if (b === "open") {
+          await this.answer(cb.id);
+          return this.cuisineMenu(r.id, cardId);
+        }
+        if (b === "back") {
+          await this.answer(cb.id);
+          return this.showCarousel(r.id, 0, cardId);
+        }
+        if (b !== "all" && !isCuisineKey(b)) return this.answer(cb.id, "\u041D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u0430\u044F \u043A\u0443\u0445\u043D\u044F", true);
+        const value = b === "all" ? null : b;
+        if (value && !(await this.candidates(r.id, { ...place, cuisine: value })).length)
+          return this.answer(cb.id, "\u041F\u043E \u044D\u0442\u043E\u0439 \u043A\u0443\u0445\u043D\u0435 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\u0443 \u043C\u0435\u0441\u0442 \u043D\u0435 \u043D\u0430\u0448\u043B\u043E\u0441\u044C. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u0443\u044E \u043A\u0443\u0445\u043D\u044E \u0438\u043B\u0438 \xAB\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F\xBB", true);
+        if (selectedCuisine(place) === value) {
+          await this.answer(cb.id);
+          return this.showCarousel(r.id, 0, cardId);
+        }
+        if (kind === "cu" && place.ppoll) {
+          await this.answer(cb.id);
+          return this.cuisinePanel(
+            r.id,
+            cardId,
+            "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u043E\u0431\u0449\u0443\u044E \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443?\n\n\u041E\u043F\u0440\u043E\u0441 \u043C\u0435\u0441\u0442 \u0431\u0443\u0434\u0435\u0442 \u0441\u043E\u0437\u0434\u0430\u043D \u0437\u0430\u043D\u043E\u0432\u043E: \u0437\u0430 \u043C\u0435\u0441\u0442\u043E \u043D\u0443\u0436\u043D\u043E \u0431\u0443\u0434\u0435\u0442 \u043F\u0435\u0440\u0435\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u0442\u044C. \u0412\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0435 \u0432\u0440\u0435\u043C\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0441\u044F.",
+            [[["\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u043E\u043F\u0440\u043E\u0441 \u043C\u0435\u0441\u0442", `ca:${r.id}:${b}`]], [["\u041E\u0442\u043C\u0435\u043D\u0430", `cu:${r.id}:open`]]]
+          );
+        }
+        place.cuisine = value;
+        place.limit = 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.answer(cb.id, value ? `\u041A\u0443\u0445\u043D\u044F: ${CUISINES[value]}` : "\u041B\u044E\u0431\u0430\u044F \u043A\u0443\u0445\u043D\u044F");
+        if (place.step === "place") await this.placePoll(r.id);
+        return this.showCarousel(r.id, 0, cardId);
+      }
       case "vk": {
         const place = r.place ?? {};
+        const hadCuisine = !!selectedCuisine(place);
         place.kind = b === "all" ? null : b;
+        if (!supportsCuisineFilter(place.kind)) delete place.cuisine;
         place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.answer(cb.id);
+        if (hadCuisine && !selectedCuisine(place)) await this.renderSummary(r.id);
         return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
       }
       case "pd": {
@@ -2243,6 +2345,7 @@ ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u20
           place.vibe = g.vibe;
           place.kind = g.kind;
         }
+        if (!supportsCuisineFilter(place.kind)) delete place.cuisine;
         place.limit = 12;
         await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
         await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, true));
