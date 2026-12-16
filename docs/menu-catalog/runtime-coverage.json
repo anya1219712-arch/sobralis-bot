@@ -1,0 +1,18 @@
+{
+  "total": 2550,
+  "status": {
+    "limited": 195,
+    "published": 2246,
+    "unpublished": 90,
+    "not_food": 7,
+    "network": 12
+  },
+  "kind": {
+    "restaurant": 997,
+    "cafe": 253,
+    "bar": 553,
+    "coffee": 747
+  },
+  "cuisine": 1451,
+  "menu": 2453
+}
