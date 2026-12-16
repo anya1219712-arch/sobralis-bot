@@ -1,7 +1,7 @@
 name: Bot regression checks
 on:
   push:
-    branches: ["feature/taisia-menu-cuisine", main]
+    branches: ["feature/taisia-menu-cuisine", "feature/taisia-menu-catalog", main]
   pull_request:
     branches: [main]
 permissions:
