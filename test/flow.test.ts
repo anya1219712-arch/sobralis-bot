@@ -133,7 +133,7 @@ check("/import загружает места с Яндекс Карт и счи�
   (await sql`select price_level from venues where ya_id = '900001'`)[0].price_level === 2 && (await sql`select price_level from venues where ya_id = '900000'`)[0].price_level === 1, impJ);
 await press(U.ali, `pq:${r1.id}:1:c`, carId);
 const carCheap = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
-check("фильтр «Недорого» показывает места до 1000 ₽, со средним чеком", /💰 300–500 ₽/.test(plain(carCheap.text)) &&
+check("фильтр «Недорого» показывает места до 1000 ₽, со средним чеком", /300–500 ₽/.test(plain(carCheap.text)) &&
   carCheap.reply_markup.inline_keyboard.flat().some((b: any) => b.text === "✓ 💸 Недорого"), carCheap.text);
 await press(U.ali, `pq:${r1.id}:all:c`, carId);
 const carAll = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
@@ -427,29 +427,46 @@ globalThis.fetch = realFetch;
   check("бюджет: не участник опроса — бюджет не записан, подсказка только ему",
     /отметьтесь в опросе/.test(alertOf().text) && alertOf().show_alert === true && (await sql`select count(*)::int n from budgets where round_id = ${rb.id} and user_id = ${U.out.id}`)[0].n === 0);
   const sumT = plain(await bot.summaryText(rb.id));
-  check("бюджет: в сводке только «учтены», без сумм и имён", /личные бюджеты учтены/.test(sumT) && !/до 1000|до 2500/.test(sumT), sumT.slice(0, 600));
+  check("бюджет: в сводке только «учтён», без сумм и имён", /Бюджет — учтён в подборке/.test(sumT) && !/до 1000|до 2500/.test(sumT), sumT.slice(0, 600));
   await press2(U.ali, `vc:${rb.id}:0:s`);
   await press2(U.ali, `vc:${rb.id}:0`);
   check("бюджет: кто пропустил вопрос, тому он больше не задаётся — сразу места", !/комфортен/.test(plain(last().text)) && /📍/.test(last().text ?? ""), last().text?.slice(0, 100));
-  // рабочий формат: бюджет задаёт организатор
-  await press2(U.ann, `pf:${rb.id}:work`);
-  await press2(U.tai, `bo:${rb.id}:3`);
-  check("бюджет, рабочая встреча: не организатор не может задать бюджет мероприятия",
-    /задаёт организатор/.test(alertOf().text) && (await sql`select place from rounds where id = ${rb.id}`)[0].place.org_budget == null);
-  await press2(U.tai, `vc:${rb.id}:0`);
-  check("бюджет, рабочая встреча: личный вопрос о бюджете не задаётся — сразу места", !/комфортен/.test(plain(last().text)) && /📍/.test(last().text), last().text?.slice(0, 120));
-  await press2(U.ann, `vc:${rb.id}:0`, 777);
-  check("бюджет, рабочая встреча: организатору — вопрос «Хотите задать бюджет на мероприятие?»", /Хотите задать бюджет на мероприятие/.test(plain(last().text)), last().text);
-  await press2(U.ann, `bo:${rb.id}:2:go`);
-  const rw = (await sql`select place from rounds where id = ${rb.id}`)[0];
-  check("бюджет, рабочая встреча: подбор под бюджет организатора, личные бюджеты не влияют",
-    rw.place.org_budget === 2 && (await bot.effectiveBudget(rb.id, rw.place)) === 2 && /задал организатор: 1000–2500/.test(plain(await bot.summaryText(rb.id))));
-  await press2(U.tai, `bw:${rb.id}`);
-  await press2(U.tai, `bo:${rb.id}:0`);
-  check("бюджет: «Организатор — я» передаёт право задавать бюджет; «Без ограничений» снимает фильтр",
-    (await sql`select place from rounds where id = ${rb.id}`)[0].place.org_budget === 0 && (await bot.effectiveBudget(rb.id, (await sql`select place from rounds where id = ${rb.id}`)[0].place)) === null);
+  // «Кто платит?» — решает организатор; «платит организатор» — в группе о деньгах ничего, бюджет мероприятия — в личном чате
+  const pressP = (u: any, data: string, msg = 1) => bot.handleUpdate({ callback_query: { id: "cb" + Math.random(), from: u, data, message: { message_id: msg, chat: { id: u.id, type: "private" } } } });
+  await press2(U.tai, `bp:${rb.id}:org`);
+  check("бюджет: «кто платит» может менять только организатор встречи", /решает организатор/.test(alertOf().text) && (await sql`select place from rounds where id = ${rb.id}`)[0].place?.payer !== "org");
+  await press2(U.ann, `bm:${rb.id}`);
+  const menu = last();
+  check("бюджет: отдельное меню «Бюджет» — кто платит и тихий личный бюджет",
+    /Бюджет на человека/.test(plain(menu.text)) && menu.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bp:${rb.id}:org`) &&
+    menu.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bq:${rb.id}:1`), menu);
+  await press2(U.ann, `bp:${rb.id}:org`, 555);
+  const hex = rb.id.replace(/-/g, "");
+  check("бюджет: «Платит организатор» — организатору ссылка в личный чат с ботом", (alertOf().url ?? "").endsWith(`?start=bud_${hex}`), alertOf());
+  const kbOrg = (await bot.summaryKb(rb.id)).reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
+  const sumOrg = plain(await bot.summaryText(rb.id));
+  check("бюджет: платит организатор — в групповой сводке нет ни кнопки, ни строки про бюджет", !kbOrg.includes(`bm:${rb.id}`) && !/Бюджет/.test(sumOrg), sumOrg.slice(0, 400));
+  await press2(U.tai, `bm:${rb.id}`);
+  check("бюджет: участнику — только «задаёт организатор», без меню", /задаёт организатор/.test(alertOf().text) && alertOf().show_alert === true);
+  await press2(U.tai, `bq:${rb.id}:1`);
+  check("бюджет: при оплате организатором личный бюджет не спрашивается", /платит организатор/.test(alertOf().text));
+  await bot.handleUpdate({ message: { message_id: ++umid, chat: { id: U.tai.id, type: "private" }, from: U.tai, text: `/start bud_${hex}` } });
+  check("бюджет: по ссылке участник бюджет мероприятия не видит", /задаёт организатор/.test(plain(last().text)));
+  await bot.handleUpdate({ message: { message_id: ++umid, chat: { id: U.ann.id, type: "private" }, from: U.ann, text: `/start bud_${hex}` } });
+  check("бюджет: организатор в личном чате видит бюджет мероприятия на человека", /Бюджет мероприятия/.test(plain(last().text)) &&
+    last().reply_markup.inline_keyboard.flat().some((b: any) => b.text === "до 2500 ₽ на человека"), last());
+  await pressP(U.ann, `bo:${rb.id}:2`, 901);
+  const ed = [...out].reverse().find((o) => o.method === "editMessageText" && o.chat_id === U.ann.id);
+  const pw = (await sql`select place from rounds where id = ${rb.id}`)[0].place;
+  check("бюджет мероприятия: на человека и пересчёт на всех, кто идёт; личные бюджеты не влияют",
+    pw.org_budget === 2 && (await bot.effectiveBudget(rb.id, pw)) === 2 && /до 2500 ₽ на человека · идут 2 · до ~5\s000 ₽ на всех/.test(plain(ed?.text)) &&
+    !/2500/.test(plain(await bot.summaryText(rb.id))), plain(ed?.text));
+  await pressP(U.ann, `bo:${rb.id}:0`, 901);
+  check("бюджет мероприятия: «Без ограничений» снимает фильтр", (await bot.effectiveBudget(rb.id, (await sql`select place from rounds where id = ${rb.id}`)[0].place)) === null);
+  await pressP(U.ann, `bp:${rb.id}:each`, 901);
+  check("бюджет: организатор может вернуть «каждый за себя» — кнопка «Бюджет» снова в сводке",
+    (await bot.summaryKb(rb.id)).reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bm:${rb.id}`) && (await bot.effectiveBudget(rb.id, (await sql`select place from rounds where id = ${rb.id}`)[0].place)) === 1);
   // нет подходящих мест
-  await press2(U.ann, `pf:${rb.id}:friends`);
   const saved = await sql`select id, price_level from venues where price_level = 1`;
   await sql`update venues set price_level = 3 where price_level = 1`;
   const nullIds = await sql`select id from venues where price_level is null`;
