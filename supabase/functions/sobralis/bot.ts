@@ -5,7 +5,7 @@
 // в Telegram (tg) и текущее время (now) ему передают снаружи. Поэтому его можно
 // прогонять в тестах на компьютере и запускать в Supabase Edge Functions.
 
-import { venueMenu, menuLines, menuLinkLabel, browseKind, matchesVenueKind, CUISINES, isCuisineKey, matchesCuisine, selectedCuisine, supportsCuisineFilter, type CuisineKey } from "./venue-menu.ts";
+import { venueMenu, menuLines, menuLinkLabel, browseKind, matchesVenueKind, CUISINES, isCuisineKey, matchesCuisine, selectedCuisine, supportsCuisineFilter, DIETS, isDietKey, matchesDiet, selectedDiet, type CuisineKey, type DietKey } from "./venue-menu.ts";
 
 import {
   parseAvailability, describe, describeDelta, findSlots, fmtTime, mergeIntervals, mergeParsed, isAdditive, looksLikeAvailability,
@@ -807,12 +807,12 @@ export class Bot {
     const place = r.place ?? {};
     const rule = await this.priceRule(r.id, place);
     const ids = (await this.candidates(r.id, place)).slice(0, 4);
-    if (selectedCuisine(place) && !ids.length) {
+    if ((selectedCuisine(place) || selectedDiet(place)) && !ids.length) {
       await this.dropStep(m.chat_id, place);
       await this.sql`delete from votes where round_id = ${r.id} and kind = 'place'`;
       place.step = "place";
-      const sent = await this.send(m.chat_id, "По выбранной кухне и бюджету мест не нашлось. Сбросьте кухню или измените бюджет.",
-        this.kb([[["Любая кухня", `cu:${r.id}:all`]], [["↩️ Назад: время", `bk:${r.id}`]]]));
+      const sent = await this.send(m.chat_id, "По выбранным фильтрам и бюджету мест не нашлось. Сбросьте фильтр или измените бюджет.",
+        this.kb([[["Любые позиции", `df:${r.id}:all`]], [["Любая кухня", `cu:${r.id}:all`]], [["↩️ Назад: время", `bk:${r.id}`]]]));
       place.stepmsg = sent.message_id;
       await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
       return;
@@ -827,6 +827,7 @@ export class Bot {
     await this.sql`delete from votes where round_id = ${r.id} and kind = 'place'`;
     const prefs: [string, string][] = rule.v2 ? [...(place.payer === "org" ? [] : [["✏️ Мой бюджет тайно", `bm:${r.id}`] as [string, string]]), ["⭐ Цель встречи", `pd:${r.id}`]] : [["🎯 Формат и бюджет", `pd:${r.id}`]];
     if ((await this.cuisineChoices(r.id, place)).length) prefs.push([`Кухня: ${selectedCuisine(place) ? CUISINES[selectedCuisine(place)!] : "любая"}`, `cu:${r.id}:open`]);
+    if (selectedDiet(place) || (await this.dietChoices(r.id, place)).length) prefs.push([`🌱 ${selectedDiet(place) ? DIETS[selectedDiet(place)!] : "Позиции в меню"}`, `df:${r.id}:open`]);
     const poll = await this.sendPoll({
       chat_id: m.chat_id, question: `${slotText(ws(r), r.picked_slot)} · где встречаемся? Отметьте все подходящие места`.slice(0, 300), is_anonymous: false, allows_multiple_answers: true,
       options: options.map((text) => ({ text })),
@@ -1073,9 +1074,9 @@ export class Bot {
     const place = r.place ?? {};
     const all = await this.candidates(r.id, place);
     const rule = await this.priceRule(r.id, place);
-    if (!all.length && selectedCuisine(place)) return this.cuisinePanel(r.id, messageId,
-      "По выбранной кухне и бюджету мест не нашлось. Можно сбросить кухню и продолжить выбор.",
-      [[["Любая кухня", `cu:${r.id}:all`]], [["К выбору кухни", `cu:${r.id}:open`]]]);
+    if (!all.length && (selectedCuisine(place) || selectedDiet(place))) return this.cuisinePanel(r.id, messageId,
+      "По выбранным фильтрам и бюджету мест не нашлось. Можно сбросить фильтр и продолжить выбор.",
+      [[["Любые позиции", `df:${r.id}:all`]], [["Любая кухня", `cu:${r.id}:all`]], [["К фильтрам меню", `df:${r.id}:open`]]]);
     if (!all.length) throw new UserError(place.kind === "top" ? "Пока нет оценок от пользователей — рейтинг появится после первых встреч." :
       rule.cap ? (place.payer === "org" ? "Рядом ничего не нашлось. Попробуйте другой тип места или «Место решим сами»."
         : "Под бюджеты участников рядом ничего не нашлось. Если готовы на большее — поменяйте свой бюджет кнопкой «✏️ Бюджет», это видно только вам.")
@@ -1111,11 +1112,13 @@ export class Bot {
     const more = all.length > ids.length;
     const fullUrl = this.env.placesUrl ? this.placesLink(place, rule.cap) : null;
     const cuisines = await this.cuisineChoices(r.id, place);
+    const diets = await this.dietChoices(r.id, place);
     const kb = { reply_markup: { inline_keyboard: [
       [{ text: "◀️", callback_data: `vc:${r.id}:${i - 1}` }, { text: `${i + 1} / ${ids.length}`, callback_data: `noop` }, { text: "▶️", callback_data: `vc:${r.id}:${i + 1}` }],
       ...(place.step ? [] : [[{ text: `👍 Голосую за это место${voters.length ? ` · ${voters.length}` : ""}`, callback_data: `vp:${r.id}:${v.id}:${i}` }]]),
       Object.entries({ "": "Все", ...KINDS }).map(([k, t]) => ({ text: (place.kind ?? "") === k ? `✓ ${t.replace(/ и кафе/, "")}` : t.replace(/ и кафе/, ""), callback_data: `vk:${r.id}:${k || "all"}` })),
       ...(cuisines.length || selectedCuisine(place) ? [[{ text: `Кухня: ${selectedCuisine(place) ? CUISINES[selectedCuisine(place)!] : "любая"}`, callback_data: `cu:${r.id}:open` }]] : []),
+      ...(diets.length || selectedDiet(place) ? [[{ text: `🌱 ${selectedDiet(place) ? DIETS[selectedDiet(place)!] : "Позиции в меню"}`, callback_data: `df:${r.id}:open` }]] : []),
       rule.v2 ? (place.payer === "org" ? [] : [{ text: "✏️ Мой бюджет · видно только мне", callback_data: `bm:${r.id}` }])
         : Object.entries({ "": "Любой бюджет", ...PRICES }).map(([k, t]) => ({ text: String(place.price ?? "") === k ? `✓ ${t}` : t, callback_data: `pq:${r.id}:${k || "all"}:c` })),
       [{ text: place.kind === "top" ? "✓ ⭐ Топ наших пользователей" : "⭐ Топ наших пользователей", callback_data: `vk:${r.id}:top` },
@@ -1163,17 +1166,18 @@ export class Bot {
   // deno-lint-ignore no-explicit-any
   async candidates(roundId: string, place: any): Promise<number[]> {
     const { exact, cap } = await this.priceRule(roundId, place);
+    const diet = selectedDiet(place);
     if (place.kind === "top") {
-      return (await this.sql`select v.id from venues v join venue_ratings vr on vr.venue_id = v.id
+      return (await this.sql`select v.* from venues v join venue_ratings vr on vr.venue_id = v.id
         where v.is_active and v.city = 'Москва' and vr.n > 0 and (${exact}::int is null or v.price_level = ${exact})
         and (${cap}::int is null or v.price_level is null or v.price_level <= ${cap})
-        order by vr.place desc, vr.n desc limit 100`).map((x: { id: number }) => x.id);
+        order by vr.place desc, vr.n desc`).filter((v: Venue) => !diet || matchesDiet(v,diet)).slice(0,100).map((x: { id: number }) => x.id);
     }
     const rows: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'
       and (${exact}::int is null or price_level = ${exact})
       and (${cap}::int is null or price_level is null or price_level <= ${cap})`;
     const cuisine = selectedCuisine(place);
-    const all = rows.filter(v => matchesVenueKind(v, place.kind) && (!cuisine || matchesCuisine(v, cuisine)));
+    const all = rows.filter(v => matchesVenueKind(v, place.kind) && (!cuisine || matchesCuisine(v, cuisine)) && (!diet || matchesDiet(v,diet)));
     const ranked0 = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined)))
       .filter((x) => !place.mid || x.km <= 8).slice(0, 150);
     // под бюджет: места с известной ценой — первыми, без данных о цене — в конце
@@ -1189,6 +1193,8 @@ export class Bot {
     if (place.kind) q.set("kind", place.kind);
     const cuisine = selectedCuisine(place);
     if (cuisine) q.set("cuisine", cuisine);
+    const diet = selectedDiet(place);
+    if (diet) q.set("diet", diet);
     if (cap) q.set("maxprice", String(cap));
     else if (place.price) q.set("price", String(place.price));
     const s = q.toString();
@@ -1228,6 +1234,21 @@ export class Bot {
     if (pages > 1) rows.push([["◀️", `cu:${r.id}:open:${(page+pages-1)%pages}`], [`${page+1} / ${pages}`, "noop"], ["▶️", `cu:${r.id}:open:${(page+1)%pages}`]]);
     rows.push([[`${selectedCuisine(place) ? "" : "✓ "}Любая кухня`, `cu:${r.id}:all`]], [["↩️ К местам", `cu:${r.id}:back`]]);
     return this.cuisinePanel(r.id, messageId, "Кухня\n\nФильтр учитывает только места с проверенными сведениями о кухне. «Любая кухня» вернёт все варианты.", rows);
+  }
+
+  async dietChoices(roundId: string, place: any): Promise<[DietKey,string,number][]> {
+    const ids = await this.candidates(roundId, { ...place, diet: null });
+    if (!ids.length) return [];
+    const rows = await this.sql`select * from venues where id in ${this.sql(ids)}`;
+    return (Object.entries(DIETS) as [DietKey,string][]).map(([key,title]) => [key,title,rows.filter((v: Venue)=>matchesDiet(v,key)).length] as [DietKey,string,number]).filter(x=>x[2]>0);
+  }
+
+  async dietMenu(roundId: string, messageId: number | null) {
+    const { r } = await this.roundCtx(roundId);
+    const place = r.place ?? {}, choices = await this.dietChoices(r.id,place);
+    const rows: [string,string][][] = choices.map(([key,title,n])=>[[`${selectedDiet(place)===key ? "✓ " : ""}${title} · ${n}`,`df:${r.id}:${key}`]]);
+    rows.push([[`${selectedDiet(place) ? "" : "✓ "}Любые позиции`,`df:${r.id}:all`]],[["↩️ К местам",`df:${r.id}:back`]]);
+    return this.cuisinePanel(r.id,messageId,"🌱 Позиции в меню\n\nПоказываем наличие явно отмеченных позиций, а не полностью вегетарианское заведение. Веганские позиции входят и в вегетарианский фильтр. «Любые позиции» снимает этот фильтр.",rows);
   }
 
   // ---------- кнопки ----------
@@ -1404,6 +1425,26 @@ export class Bot {
         if (c === "c") return this.showCarousel(r.id, 0, msgId === r.summary_message_id ? null : msgId);
         await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, (await this.priceRule(r.id, place)).v2));
         return this.renderSummary(r.id);
+      }
+      case "df": case "da": {
+        if (chatId !== m.chat_id || !isMember) return this.answer(cb.id, "Фильтр доступен участникам в чате встречи", true);
+        if (r.status !== "collecting") return this.answer(cb.id, "Встреча уже назначена. Сначала откройте изменение встречи", true);
+        const place = r.place ?? {}, car = await this.session(`car:${r.id}`), cardId = car?.id === msgId ? msgId : null;
+        if (b === "open") { await this.answer(cb.id); return this.dietMenu(r.id,cardId); }
+        if (b === "back") { await this.answer(cb.id); return this.showCarousel(r.id,0,cardId); }
+        if (b !== "all" && !isDietKey(b)) return this.answer(cb.id,"Неизвестный фильтр меню",true);
+        const value = b === "all" ? null : b as DietKey;
+        if (value && !(await this.candidates(r.id,{...place,diet:value})).length) return this.answer(cb.id,"По этому фильтру, кухне и бюджету мест не нашлось. Выберите «Любые позиции»",true);
+        if (selectedDiet(place) === value) { await this.answer(cb.id); return this.showCarousel(r.id,0,cardId); }
+        if (kind === "df" && place.ppoll) {
+          await this.answer(cb.id);
+          return this.cuisinePanel(r.id,cardId,"Обновить общую подборку?\n\nОпрос мест будет создан заново: за место нужно будет переголосовать. Выбранное время сохранится.",[[["Обновить опрос мест",`da:${r.id}:${b}`]],[["Отмена",`df:${r.id}:open`]]]);
+        }
+        place.diet=value; place.limit=12;
+        await this.sql`update rounds set place=${this.sql.json(place)} where id=${r.id}`;
+        await this.answer(cb.id,value ? DIETS[value] : "Любые позиции");
+        if (place.step === "place") await this.placePoll(r.id);
+        return this.showCarousel(r.id,0,cardId);
       }
       case "cu": case "ca": {
         if (chatId !== m.chat_id || !isMember) return this.answer(cb.id, "Фильтр доступен участникам в чате встречи", true);

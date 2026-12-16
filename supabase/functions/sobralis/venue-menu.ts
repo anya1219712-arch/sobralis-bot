@@ -17,9 +17,14 @@ export interface VenueMenu {
   kitchen?: boolean;
   source_url?: string;
   browse_kind?: string;
+  diet_keys?: DietKey[];
 }
 export const CUISINES: Record<string,string> = CATALOG_CUISINES;
 export type CuisineKey = string;
+export const DIETS = { vegetarian: "Есть вегетарианское", vegan: "Есть веганское" } as const;
+export type DietKey = keyof typeof DIETS;
+export const isDietKey = (key: unknown): key is DietKey => typeof key === "string" && Object.hasOwn(DIETS, key);
+export const selectedDiet = (place: { diet?: unknown }): DietKey | null => isDietKey(place.diet) ? place.diet : null;
 export const isCuisineKey = (key: unknown): key is CuisineKey => typeof key === "string" && Object.hasOwn(CUISINES, key);
 export const supportsCuisineFilter = (kind: unknown) => kind === "restaurant" || kind === "bar" || kind === "cafe";
 export const selectedCuisine = (place: { kind?: unknown; cuisine?: unknown }): CuisineKey | null => supportsCuisineFilter(place.kind) && isCuisineKey(place.cuisine) ? place.cuisine : null;
@@ -48,6 +53,7 @@ export function venueMenu(venue: MenuVenue): VenueMenu | null {
   const mapId = typeof venue.maps_url === "string" ? venue.maps_url.match(/\/maps\/org\/(?:[^/]+\/)?(\d+)/)?.[1] : undefined;
   // Both name and the exact venue URL must agree. Fixture IDs or another branch never inherit data.
   if (record && norm(record.n) === name && (!record.y || mapId === record.y)) {
+    const diets = (record.d ?? []).filter(isDietKey);
     const keys = record.c.filter(isCuisineKey);
     const names = keys.map(k => CUISINES[k]);
     const summary = names.slice(0, 3).map(x => x.toLowerCase()).join(", ") + (names.length > 3 ? " и др." : "");
@@ -55,20 +61,20 @@ export function venueMenu(venue: MenuVenue): VenueMenu | null {
     if ((record.q === "unpublished" || record.q === "limited") && profile) {
       const { aliases: _aliases, surf: _surf, ...menu } = profile;
       const actualKeys = keys.length ? keys : [...menu.cuisine_keys];
-      return { ...menu, cuisine: summary || menu.cuisine, cuisine_keys: actualKeys, cuisine_names: actualKeys.map(k=>CUISINES[k]), status: "network", kitchen: record.k, source_url: menu.url, browse_kind: record.b };
+      return { ...menu, cuisine: summary || menu.cuisine, cuisine_keys: actualKeys, cuisine_names: actualKeys.map(k=>CUISINES[k]), diet_keys: diets, status: "network", kitchen: record.k, source_url: menu.url, browse_kind: record.b };
     }
     return { label: keys.length ? "Кухня" : "Специализация", cuisine: summary || (record.b === "coffee" ? "кофе и напитки" : ""), highlights: record.h,
-      cuisine_keys: keys, cuisine_names: names, scope: "venue", url: record.u || source || mapsMenuSearch(venue.name), source_url: source,
+      cuisine_keys: keys, cuisine_names: names, diet_keys: diets, scope: "venue", url: record.u || source || mapsMenuSearch(venue.name), source_url: source,
       checked_on: CATALOG_DATE, status: record.q as VenueMenu["status"], kitchen: record.k, browse_kind: record.b };
   }
   if (profile) {
     const { aliases: _aliases, surf: _surf, ...menu } = profile;
-    return { ...menu, cuisine_keys: [...menu.cuisine_keys], cuisine_names: menu.cuisine_keys.map(k=>CUISINES[k]), status: "network", kitchen: menu.cuisine_keys.length > 0 };
+    return { ...menu, cuisine_keys: [...menu.cuisine_keys], cuisine_names: menu.cuisine_keys.map(k=>CUISINES[k]), diet_keys: [], status: "network", kitchen: menu.cuisine_keys.length > 0 };
   }
   // No invented dishes: every real card has a useful source link and an explicit unpublished state.
   if (venue.id != null || venue.category || venue.maps_url) {
     const source = typeof venue.maps_url === "string" && /^https:\/\//.test(venue.maps_url) ? venue.maps_url.split("?")[0].replace(/\/?$/, "/") + "menu/" : mapsMenuSearch(venue.name);
-    return { label: "Специализация", cuisine: "", highlights: "краткое меню пока не добавлено", cuisine_keys: [], cuisine_names: [], url: source, source_url: source,
+    return { label: "Специализация", cuisine: "", highlights: "краткое меню пока не добавлено", cuisine_keys: [], cuisine_names: [], diet_keys: [], url: source, source_url: source,
       checked_on: CATALOG_DATE, scope: "venue", status: "unpublished", kitchen: false };
   }
   return null;
@@ -88,11 +94,18 @@ export function matchesCuisine(venue: MenuVenue, key: CuisineKey): boolean {
   return venueMenu(venue)?.cuisine_keys.includes(key) ?? false;
 }
 
+/** Наличие явно отмеченных позиций, а не характеристика всего меню. Неизвестное не означает «нет». */
+export function matchesDiet(venue: MenuVenue, key: DietKey): boolean {
+  const keys = venueMenu(venue)?.diet_keys ?? [];
+  return keys.includes(key) || (key === "vegetarian" && keys.includes("vegan"));
+}
+export const dietNote = (menu: VenueMenu | null) => menu?.diet_keys?.includes("vegan") ? "🌱 Есть веганское" : menu?.diet_keys?.includes("vegetarian") ? "🌱 Есть вегетарианское" : "";
+
 /** В Telegram - две строки в существующем сообщении. Не создаёт кнопок и событий. */
 export function menuLines(menu: VenueMenu | null): string {
   if (!menu) return "";
   const prefix = menu.status === "limited" ? "По карточке" : menu.status === "not_food" ? "Формат" : menu.status === "unpublished" ? "Меню" : menu.scope === "network" ? "В меню сети" : "В меню";
-  return (menu.cuisine ? `${menu.label}: <b>${escape(menu.cuisine)}</b>\n` : "") + `${prefix}: ${escape(menu.highlights)}\n`;
+  return (menu.cuisine ? `${menu.label}: <b>${escape(menu.cuisine)}</b>\n` : "") + `${prefix}: ${escape(menu.highlights)}${dietNote(menu) ? ` · ${dietNote(menu)}` : ""}\n`;
 }
 
 export const menuLinkLabel = (menu: VenueMenu) => menu.status === "unpublished" ? "Проверить меню" : menu.status === "not_food" ? "Карточка места" : menu.scope === "network" ? "Меню сети" : "Открыть меню";
