@@ -190,7 +190,9 @@ export function parseDays(clause: string, roundStartDow?: number): number[] {
  * Возвращает null, если не удалось понять ни дня, ни времени.
  */
 export function parseAvailability(text: string, roundStartDow?: number, roundStart?: Date): Parsed | null {
-  const s = preprocess(text, roundStart);
+  // «я с Курской», «еду от Таганки» — это откуда едут, а не время: убираем до разбора времени
+  const noStation = text.replace(/(?:^|[\s,;.])(?:я\s+|еду\s+|поеду\s+)*(?:с|со|от)\s+(?:м\.?\s*|метро\s+)?[А-ЯЁ][а-яё-]+(?:\s+[А-ЯЁ][а-яё-]+)?/g, " ");
+  const s = preprocess(noStation, roundStart);
   if (!s) return null;
   if (/^(не\s*смогу|не\s*могу|пас|без меня|не получится)\.?!?$/.test(s) ||
       /(на этой неделе|всю неделю|эту неделю)\s*(не\s*мог|не\s*смог|занят|никак|пас)/.test(s) ||

@@ -781,7 +781,7 @@ export class Bot {
     const cur = steps.findIndex(([ok]) => !ok);
     const lines = steps.map(([ok, name, hint], i) => ok ? `✅ <s>${name}</s>` : i === cur ? `➡️ <b>${name}</b> — ${hint}` : `▫️ ${name}`);
     // необязательное — одной строкой, и только пока не выбрано; про бюджет при тихом выборе не пишем
-    const opt = bud?.v2 ? (!place.goal ? "по желанию — «⭐ Цель встречи»" + (bud.work ? "" : " и «✏️ Бюджет»") : "")
+    const opt = bud?.v2 ? [!place.goal && "«⭐ Цель встречи»", !bud.work && !bud.any && "«✏️ Бюджет»"].filter(Boolean).join(" и ").replace(/^(.+)$/, "по желанию — $1")
       : !place.format && !place.price ? "по желанию — «🎯 Формат и бюджет»" : "";
     return `<blockquote>${lines.join("\n")}${opt ? `\n<i>${opt}</i>` : ""}</blockquote>` + (cur < 0 ? `\n✅ <b>Всё готово — назначаю встречу</b>` : "");
   }
@@ -1008,7 +1008,7 @@ export class Bot {
         const place = r.place ?? {};
         if (place.payer === "org") {
           if (from.id !== m.organizer_id) return this.answer(cb.id, `Бюджет этой встречи задаёт организатор${m.organizer_name ? ` — ${m.organizer_name}` : ""}`, true);
-          return this.answer(cb.id, undefined, false, await this.budgetLink(r.id));
+          return this.openOrgBudget(cb.id, r.id, from.id, chatId);
         }
         await this.answer(cb.id);
         return this.sendTemp(chatId, r.id, this.budgetMenuText(), this.budgetMenuKb(r.id, place));
@@ -1024,7 +1024,8 @@ export class Bot {
         if (place.payer === "org") {
           if (chatId === m.chat_id) await this.del(chatId, msgId); // в группе про деньги больше ничего
           else await this.edit(chatId, msgId, await this.orgBudgetText(r.id), this.orgBudgetKb(r.id, place));
-          await this.answer(cb.id, undefined, false, chatId === m.chat_id ? await this.budgetLink(r.id) : undefined);
+          if (chatId === m.chat_id) await this.openOrgBudget(cb.id, r.id, from.id, chatId);
+          else await this.answer(cb.id);
           if (c === "go") return this.showCarousel(r.id, 0, null);
           return;
         }
@@ -1416,6 +1417,16 @@ export class Bot {
     const [n] = await this.sql`select count(*)::int as n from budgets where round_id = ${r.id}`;
     return { v2, work: place.payer === "org", any: (n?.n ?? 0) > 0, org: place.org_budget ?? null };
   }
+  /** Бюджет мероприятия — организатору в личный чат. Сначала пишем ему сами (работает, если он уже запускал бота);
+   *  если нельзя — в группе короткая кнопка-ссылка без сумм (ссылка в ответе на кнопку открывается не во всех клиентах). */
+  async openOrgBudget(cbId: string, roundId: string, userId: number, groupChatId: number) {
+    const { r } = await this.roundCtx(roundId);
+    const dm = await this.send(userId, await this.orgBudgetText(roundId), this.orgBudgetKb(roundId, r.place ?? {})).catch(() => null);
+    if (dm?.message_id) return this.answer(cbId, "Бюджет мероприятия — в личном чате с ботом. Участники его не видят.", true);
+    await this.answer(cbId);
+    return this.sendTemp(groupChatId, roundId, "👥 Бюджет мероприятия задаёт организатор — в личном чате с ботом.",
+      { reply_markup: { inline_keyboard: [[{ text: "✏️ Открыть личный чат", url: await this.budgetLink(roundId) }]] } });
+  }
   /** Ссылка в личный чат с ботом: там организатор задаёт бюджет мероприятия, участники этого не видят */
   async budgetLink(roundId: string) { return `https://t.me/${(await this.getMe()).username}?start=bud_${roundId.replace(/-/g, "")}`; }
   budgetMenuText() {
@@ -1456,10 +1467,9 @@ export class Bot {
     ]);
   }
   quietBudgetText(beforePlaces: boolean, going = 0) {
-    return `✏️ <b>${beforePlaces ? "Перед подборкой — какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>\n` +
-      `Выбор видите только вы: в чате он не появится, и никто не узнает, кто сколько выбрал. Подберу места так, чтобы подошли всем.` +
-      (going > 0 && going <= 3 ? `\n\n<i>Вас пока ${going} — в маленькой компании по подборке иногда можно догадаться, у кого бюджет скромнее. Если не хочется — выберите «Без разницы».</i>` : "") +
-      (beforePlaces ? `\n\n<i>Организатор угощает всех? Тогда — «Плачу за всех»: сумму зададите в личном чате, участники её не увидят.</i>` : "");
+    return `✏️ <b>${beforePlaces ? "Перед подборкой: какой бюджет на человека вам комфортен?" : "Ваш комфортный бюджет на человека"}</b>\n` +
+      `<i>Выбор видите только вы — в чате он не появится. Подберу места, которые подойдут всем.</i>` +
+      (going > 0 && going <= 3 ? `\n\n<i>Вас пока ${going} — по подборке могут догадаться, чей бюджет скромнее. Не хотите — «Без разницы».</i>` : "");
   }
   quietBudgetKb(roundId: string, beforePlaces: boolean, hasPrev = false) {
     const go = beforePlaces ? ":go" : "";
