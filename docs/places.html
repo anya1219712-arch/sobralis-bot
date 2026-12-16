@@ -128,6 +128,7 @@
   <span class="label">Бюджет</span><div class="seg" id="prices"></div>
   <div class="count" id="count"></div>
   <div class="cuisine-filter" id="cuisine-filter" hidden><label class="label" for="cuisines">Кухня</label><select id="cuisines" aria-label="Кухня"></select><span class="cuisine-note">Только места с опубликованными сведениями о кухне</span></div>
+  <div class="cuisine-filter" id="diet-filter" hidden><label class="label" for="diets">Позиции в меню</label><select id="diets" aria-label="Позиции в меню"></select><span class="cuisine-note">Наличие позиций по отметкам заведения</span></div>
 </div></div>
 
 <main class="wrap">
@@ -140,11 +141,14 @@
   const KINDS = { "": "Все", top: "Выбор пользователей", coffee: "Кофейни", cafe: "Кафе с кухней", restaurant: "Рестораны", bar: "Бары" };
   const PRICES = { "": "Любой", "1": "до 1 000 ₽", "2": "1 000–2 500 ₽", "3": "от 2 500 ₽" };
   const CUISINES = { italian: "Итальянская", european: "Европейская", bbq: "Мясная / барбекю", georgian: "Грузинская", mexican: "Мексиканская", chinese: "Китайская" };
+  const DIETS = { vegetarian: "Есть вегетарианское", vegan: "Есть веганское" };
+  const matchesDiet = (v,key) => v.menu_info?.diet_keys?.includes(key) || (key === "vegetarian" && v.menu_info?.diet_keys?.includes("vegan"));
   const cuisineKind = k => k === "restaurant" || k === "bar" || k === "cafe";
   const q = new URLSearchParams(location.search);
   const mid = q.get("lat") && q.get("lng") ? { lat: +q.get("lat"), lng: +q.get("lng") } : null;
   let kind = q.get("kind") || "", price = q.get("price") || "", shown = 24, all = [];
   let cuisine = cuisineKind(kind) ? q.get("cuisine") || "" : "";
+  let diet = Object.hasOwn(DIETS,q.get("diet")) ? q.get("diet") : "";
   // «Бюджет каждого участника»: верхняя граница из бота (самый осторожный из личных бюджетов или бюджет организатора)
   const maxprice = Number(q.get("maxprice")) || 0;
   if (q.get("near")) { const n = document.getElementById("near"); n.hidden = false; n.innerHTML = `Подборка вокруг центра вашей встречи — <b>м. ${q.get("near").replace(/[<>&]/g, "")}</b>`; }
@@ -173,6 +177,17 @@
       select.onchange = () => { cuisine = select.value; shown = 24; render(); };
     }
     if (cuisine) list = list.filter(v => v.menu_info?.cuisine_keys?.includes(cuisine));
+    const dietBar = document.getElementById("diet-filter");
+    const availableDiets = Object.entries(DIETS).filter(([key])=>list.some(v=>matchesDiet(v,key)));
+    dietBar.hidden = !diet && !availableDiets.length;
+    if (!dietBar.hidden) {
+      if (diet && !availableDiets.some(([key])=>key===diet)) availableDiets.push([diet,DIETS[diet]]);
+      const select = document.getElementById("diets");
+      select.innerHTML = '<option value="">Любые позиции</option>' + availableDiets.map(([key,title])=>`<option value="${key}">${title}</option>`).join("");
+      select.value = diet;
+      select.onchange = () => { diet=select.value; shown=24; render(); };
+    }
+    if (diet) list = list.filter(v=>matchesDiet(v,diet));
     if (maxprice) list.sort((a, b) => (a.price_level == null) - (b.price_level == null));
     if (kind === "top") list.sort((a, b) => b.rating - a.rating || b.rating_n - a.rating_n);
     else if (mid) list.sort((a, b) => (a._km ?? 99) - (b._km ?? 99));
@@ -190,7 +205,7 @@
         <div class="body">
           <div class="top"><h3>${esc(v.name)}</h3>${v.ya_rating ? `<div class="score">${num(v.ya_rating)} <small>/ 5</small></div>` : ""}</div>
           <div class="meta">${esc(v.category ? v.category[0].toUpperCase() + v.category.slice(1) : "")}${v.category ? " · " : ""}м. ${esc(v.metro)}</div>
-          ${v.menu_info ? `<div class="meta">${v.menu_info.cuisine ? `<b>${esc(v.menu_info.label)}:</b> ${esc(v.menu_info.cuisine)}<br>` : ""}${v.menu_info.status === "limited" ? "По карточке" : v.menu_info.status === "not_food" ? "Формат" : v.menu_info.status === "unpublished" ? "Меню" : v.menu_info.scope === "network" ? "В меню сети" : "В меню"}: ${esc(v.menu_info.highlights)}</div>` : ""}
+          ${v.menu_info ? `<div class="meta">${v.menu_info.cuisine ? `<b>${esc(v.menu_info.label)}:</b> ${esc(v.menu_info.cuisine)}<br>` : ""}${v.menu_info.status === "limited" ? "По карточке" : v.menu_info.status === "not_food" ? "Формат" : v.menu_info.status === "unpublished" ? "Меню" : v.menu_info.scope === "network" ? "В меню сети" : "В меню"}: ${esc(v.menu_info.highlights)}${v.menu_info.diet_keys?.includes("vegan") ? " · 🌱 Есть веганское" : v.menu_info.diet_keys?.includes("vegetarian") ? " · 🌱 Есть вегетарианское" : ""}</div>` : ""}
           <div class="facts">
             <div class="fact">Средний чек<b>${v.avg_check ? esc(v.avg_check) : "—"}</b></div>
             <div class="fact">${v._km != null ? "До центра встречи" : "Отзывов на Картах"}<b>${v._km != null ? num(v._km) + " км" : (v.ya_reviews ? v.ya_reviews.toLocaleString("ru") : "—")}</b></div>
@@ -200,7 +215,7 @@
           ${v.moderation === "watch" ? `<div class="watch">На проверке: были жалобы участников</div>` : ""}
           <div class="links"><a href="${esc(maps)}" target="_blank" rel="noopener">Маршрут</a>${v.menu_info && /^https:\/\//.test(v.menu_info.url) ? `<a href="${esc(v.menu_info.url)}" target="_blank" rel="noopener">${v.menu_info.status === "unpublished" ? "Проверить меню" : v.menu_info.status === "not_food" ? "Карточка места" : v.menu_info.scope === "network" ? "Меню сети" : "Открыть меню"}</a>` : ""}${v.origin !== "yandex" ? `<a href="${esc(v.source_url)}" target="_blank" rel="noopener">${esc(v.source_title)}</a>` : ""}</div>
         </div></article>`;
-    }).join("") : `<div class="empty">${kind === "top" ? "Оценок пока нет — рейтинг соберётся из отзывов после первых встреч." : cuisine ? "По этой кухне и бюджету мест не нашлось. Выберите «Любая» в фильтре кухни." : "Ничего не нашлось — попробуйте другой фильтр."}</div>`;
+    }).join("") : `<div class="empty">${diet ? "По выбранным позициям, кухне и бюджету мест не нашлось. Выберите «Любые позиции» или измените другой фильтр." : kind === "top" ? "Оценок пока нет — рейтинг соберётся из отзывов после первых встреч." : cuisine ? "По этой кухне и бюджету мест не нашлось. Выберите «Любая» в фильтре кухни." : "Ничего не нашлось — попробуйте другой фильтр."}</div>`;
     const more = document.getElementById("more"), remaining = Math.max(0, list.length - shown); more.hidden = remaining === 0; more.textContent = remaining ? `Показать ещё · ${Math.min(24, remaining)} из ${remaining}` : "Показать ещё";
     seg("kinds", KINDS, kind, (k) => kind = k);
     seg("prices", PRICES, price, (k) => price = k);
