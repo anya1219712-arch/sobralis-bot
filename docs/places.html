@@ -72,7 +72,7 @@
   .ph img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .5s; }
   .card:hover .ph img { transform:scale(1.03); }
   .body { padding:18px 20px 20px; display:flex; flex-direction:column; gap:10px; flex:1; }
-  .diet-badge { align-self:flex-start; max-width:100%; padding:6px 10px; border:1px solid #47734c; border-radius:9px; background:#1a2c20; color:#c8efc9; font-size:12px; font-weight:600; line-height:1.4; }
+  .diet-badge { align-self:flex-start; max-width:100%; padding:6px 10px; border:1px solid #47734c; border-radius:9px; background:#1a2c20; color:#c8efc9; font-size:12px; font-weight:400; line-height:1.4; }
   .top { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
   .card h3 { font-family:Fraunces, serif; font-weight:500; font-size:21px; margin:0; line-height:1.2; }
   .score { font-weight:600; font-size:14px; white-space:nowrap; }
@@ -210,9 +210,9 @@
       return `<article class="card"><div class="ph">${v.photo_url ? `<img src="${esc(v.photo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}</div>
         <div class="body">
           <div class="top"><h3>${esc(v.name)}</h3>${v.ya_rating ? `<div class="score">${num(v.ya_rating)} <small>/ 5</small></div>` : ""}</div>
-          ${badge ? `<div class="diet-badge">${badge}</div>` : ""}
           <div class="meta">${esc(v.category ? v.category[0].toUpperCase() + v.category.slice(1) : "")}${v.category ? " · " : ""}м. ${esc(v.metro)}</div>
           ${v.menu_info ? `<div class="meta">${v.menu_info.cuisine ? `<b>${esc(v.menu_info.label)}:</b> ${esc(v.menu_info.cuisine)}<br>` : ""}${v.menu_info.status === "limited" ? "По карточке" : v.menu_info.status === "not_food" ? "Формат" : v.menu_info.status === "unpublished" ? "Меню" : v.menu_info.scope === "network" ? "В меню сети" : "В меню"}: ${esc(v.menu_info.highlights)}</div>` : ""}
+          ${badge ? `<div class="diet-badge">${badge}</div>` : ""}
           <div class="facts">
             <div class="fact">Средний чек<b>${v.avg_check ? esc(v.avg_check) : "—"}</b></div>
             <div class="fact">${v._km != null ? "До центра встречи" : "Отзывов на Картах"}<b>${v._km != null ? num(v._km) + " км" : (v.ya_reviews ? v.ya_reviews.toLocaleString("ru") : "—")}</b></div>
