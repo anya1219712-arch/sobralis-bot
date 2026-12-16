@@ -3,6 +3,34 @@
 // supabase/functions/sobralis/index.ts
 import postgres from "npm:postgres@3.4.5";
 
+// supabase/functions/sobralis/venue-menu.ts
+var MENU_PROFILES = [
+  { aliases: ["Surf Coffee"], surf: true, label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435 \u0438 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", highlights: "\u043A\u043E\u0444\u0435, \u0447\u0430\u0439, \u0444\u0440\u0443\u043A\u0442\u043E\u0432\u044B\u0435 \u0438 \u043C\u043E\u043B\u043E\u0447\u043D\u044B\u0435 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", url: "https://surfmenu.ru/", checked_on: "2026-12-17", scope: "network" },
+  { aliases: ["Skuratov Coffee", "Skuratov \u043D\u0430 \u0423\u0441\u0438\u0435\u0432\u0438\u0447\u0430", "\u0421\u043A\u0443\u0440\u0430\u0442\u043E\u0432", "\u0421\u043A\u0443\u0440\u0430\u0442\u043E\u0432 \u043A\u043E\u0444\u0435"], label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435 \u0438 \u043D\u0430\u043F\u0438\u0442\u043A\u0438", highlights: "\u043A\u043E\u0444\u0435, \u0430\u0432\u0442\u043E\u0440\u0441\u043A\u0438\u0435 \u0440\u0430\u0444\u044B, \u043C\u0430\u0442\u0447\u0430 \u0438 \u043A\u0430\u043A\u0430\u043E", url: "https://skuratovcoffee.ru/msk/menu", checked_on: "2026-12-17", scope: "network" },
+  { aliases: ["Villa Pasta", "\u0412\u0438\u043B\u043B\u0430 \u041F\u0430\u0441\u0442\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u0438\u0442\u0430\u043B\u044C\u044F\u043D\u0441\u043A\u0430\u044F \u0438 \u0435\u0432\u0440\u043E\u043F\u0435\u0439\u0441\u043A\u0430\u044F", highlights: "\u043F\u0430\u0441\u0442\u0430, \u043F\u0438\u0446\u0446\u0430, \u0433\u043E\u0440\u044F\u0447\u0438\u0435 \u0431\u043B\u044E\u0434\u0430", url: "https://villa-pasta.ru/menu", checked_on: "2026-12-17", scope: "network" },
+  { aliases: ["Frank by \u0411\u0430\u0441\u0442\u0430", "FRANK by BASTA", "\u0424\u0440\u044D\u043D\u043A \u0431\u0430\u0439 \u0411\u0430\u0441\u0442\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043C\u044F\u0441\u043D\u0430\u044F, \u0431\u0430\u0440\u0431\u0435\u043A\u044E", highlights: "\u0440\u0451\u0431\u0440\u0430, \u0431\u0443\u0440\u0433\u0435\u0440\u044B, \u043A\u0443\u0440\u0438\u043D\u044B\u0435 \u043A\u0440\u044B\u043B\u044C\u044F", url: "https://frankmeat.ru/menu", checked_on: "2026-12-17", scope: "network" },
+  { aliases: ["\u0414\u0436\u043E\u043D\u0434\u0436\u043E\u043B\u0438"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u0433\u0440\u0443\u0437\u0438\u043D\u0441\u043A\u0430\u044F", highlights: "\u0445\u0438\u043D\u043A\u0430\u043B\u0438, \u0445\u0430\u0447\u0430\u043F\u0443\u0440\u0438, \u0431\u043B\u044E\u0434\u0430 \u043D\u0430 \u043C\u0430\u043D\u0433\u0430\u043B\u0435", url: "https://ch1ef.ru/restaurants", checked_on: "2026-12-17", scope: "network" },
+  { aliases: ["Casa Agave", "\u041A\u0430\u0441\u0430 \u0410\u0433\u0430\u0432\u0430"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043C\u0435\u043A\u0441\u0438\u043A\u0430\u043D\u0441\u043A\u0430\u044F", highlights: "\u0442\u0430\u043A\u043E, \u0431\u0443\u0440\u0440\u0438\u0442\u043E, \u043D\u0430\u0447\u043E\u0441", url: "https://casa-agave.ru/menu/", checked_on: "2026-12-17", scope: "venue" },
+  { aliases: ["\u0427\u0438\u0445\u043E", "Chiho"], label: "\u041A\u0443\u0445\u043D\u044F", cuisine: "\u043A\u0438\u0442\u0430\u0439\u0441\u043A\u0430\u044F", highlights: "\u043B\u0430\u043F\u0448\u0430, \u0440\u0438\u0441, \u0441\u0443\u043F\u044B \u0438 \u0437\u0430\u043A\u0443\u0441\u043A\u0438", url: "https://chiho.ru/", checked_on: "2026-12-17", scope: "network" },
+  { aliases: ["\u041A\u043E\u0444\u0435\u043C\u0430\u043D\u0438\u044F", "Coffeemania"], label: "\u0421\u043F\u0435\u0446\u0438\u0430\u043B\u0438\u0437\u0430\u0446\u0438\u044F", cuisine: "\u043A\u043E\u0444\u0435\u0439\u043D\u044F-\u0440\u0435\u0441\u0442\u043E\u0440\u0430\u043D", highlights: "\u043A\u043E\u0444\u0435, \u0437\u0430\u0432\u0442\u0440\u0430\u043A\u0438, \u0434\u0435\u0441\u0435\u0440\u0442\u044B", url: "https://coffeemania.ru/menu", checked_on: "2026-12-17", scope: "network" }
+];
+var norm = (value) => value.normalize("NFKC").toLowerCase().replace(/ё/g, "\u0435").replace(/[®™«»“”"']/g, "").replace(/\s+/g, " ").trim();
+var escape2 = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function venueMenu(venue) {
+  if (typeof venue?.name !== "string" || venue.city != null && venue.city !== "\u041C\u043E\u0441\u043A\u0432\u0430") return null;
+  const name = norm(venue.name);
+  const profile = MENU_PROFILES.find((p) => p.aliases.some((alias) => norm(alias) === name) || p.surf && /^surf coffee [xх×] .+$/u.test(name));
+  if (!profile) return null;
+  const { aliases: _aliases, surf: _surf, ...menu } = profile;
+  return { ...menu };
+}
+function menuLines(menu) {
+  if (!menu) return "";
+  return `${menu.label}: <b>${escape2(menu.cuisine)}</b>
+${menu.scope === "network" ? "\u0412 \u043C\u0435\u043D\u044E \u0441\u0435\u0442\u0438" : "\u0412 \u043C\u0435\u043D\u044E"}: ${escape2(menu.highlights)}
+`;
+}
+
 // supabase/functions/sobralis/parser.ts
 var DAY_SHORT = ["", "\u041F\u043D", "\u0412\u0442", "\u0421\u0440", "\u0427\u0442", "\u041F\u0442", "\u0421\u0431", "\u0412\u0441"];
 var DAY_FULL = ["", "\u043F\u043E\u043D\u0435\u0434\u0435\u043B\u044C\u043D\u0438\u043A", "\u0432\u0442\u043E\u0440\u043D\u0438\u043A", "\u0441\u0440\u0435\u0434\u0430", "\u0447\u0435\u0442\u0432\u0435\u0440\u0433", "\u043F\u044F\u0442\u043D\u0438\u0446\u0430", "\u0441\u0443\u0431\u0431\u043E\u0442\u0430", "\u0432\u043E\u0441\u043A\u0440\u0435\u0441\u0435\u043D\u044C\u0435"];
@@ -24,7 +52,7 @@ function fmt(m) {
   const h = Math.floor(m / 60), mm = m % 60;
   return `${h}:${mm.toString().padStart(2, "0")}`;
 }
-function norm(s) {
+function norm2(s) {
   return s.toLowerCase().replace(/ё/g, "\u0435").replace(/[–—−]/g, "-").replace(/\s+/g, " ").trim();
 }
 var NUM_WORDS = [
@@ -67,7 +95,7 @@ function dowOfDate(day, month, start) {
   return w === 0 ? 7 : w;
 }
 function preprocess(s, start) {
-  let t = norm(s);
+  let t = norm2(s);
   for (const [w, n] of ORD_GEN) {
     t = t.replace(new RegExp(`(?:\u0432 )?(?:\u043F\u043E\u043B|\u043F\u043E\u043B\u043E\u0432\u0438\u043D[\u0435\u0430\u0443] )${w}`, "g"), `\u0432 ${n - 1 === 0 ? 12 : n - 1}:30`);
   }
@@ -360,17 +388,17 @@ var GOALS = {
   drinks: { label: "\u041F\u043E\u0441\u0438\u0434\u0435\u0442\u044C \u0432 \u0431\u0430\u0440\u0435", format: "friends", kind: "bar", vibe: null },
   party: { label: "\u041F\u043E\u0442\u0430\u043D\u0446\u0435\u0432\u0430\u0442\u044C, \u043F\u043E\u0442\u0443\u0441\u043E\u0432\u0430\u0442\u044C\u0441\u044F", format: "party", kind: "bar", vibe: "loud" }
 };
-var norm2 = (s) => s.toLowerCase().replace(/ё/g, "\u0435").replace(/[«»"'.,!?()]/g, " ").replace(/-/g, " ").replace(/\s+/g, " ").trim();
+var norm3 = (s) => s.toLowerCase().replace(/ё/g, "\u0435").replace(/[«»"'.,!?()]/g, " ").replace(/-/g, " ").replace(/\s+/g, " ").trim();
 var stem = (w) => w.length <= 4 ? w : w.slice(0, Math.max(4, w.length - 2));
 function matchStation(text, stations) {
-  const t = " " + norm2(text) + " ";
+  const t = " " + norm3(text) + " ";
   let best = null;
   let bestLen = 0;
   for (const s of stations) {
     const inner = s.name.match(/\(([^)]+)\)/)?.[1];
     const variants = [s.name, s.name.replace(/\s*\([^)]*\)/, ""), ...inner ? [inner] : []];
     for (const variant of variants) {
-      const words = norm2(variant).split(" ").filter(Boolean);
+      const words = norm3(variant).split(" ").filter(Boolean);
       const ok = words.length > 0 && words.every((w) => {
         const st = stem(w);
         return st.length <= 3 ? new RegExp(`(^|\\s)${st}(\\s|$)`).test(t) : t.includes(" " + st);
@@ -406,11 +434,11 @@ function nearestStation(p, stations) {
   return best;
 }
 function rankVenues(venues, stations, mid, format, vibe, exclude = []) {
-  const byName = new Map(stations.map((s) => [norm2(s.name), s]));
+  const byName = new Map(stations.map((s) => [norm3(s.name), s]));
   const out = [];
   for (const v of venues) {
     if (exclude.includes(v.id)) continue;
-    const st = v.lat && v.lng ? { lat: v.lat, lng: v.lng } : byName.get(norm2(v.metro));
+    const st = v.lat && v.lng ? { lat: v.lat, lng: v.lng } : byName.get(norm3(v.metro));
     if (!st) continue;
     const km = distanceKm(mid, st);
     const fFit = !format || v.formats.includes(format);
@@ -1887,6 +1915,7 @@ ${det.join("\n\n")}</blockquote>`;
     const voters = tally(await this.votes(r.id), "place").get(String(v.id)) ?? [];
     const [rt] = await this.sql`select * from venue_ratings where venue_id = ${v.id}`;
     const fresh = await this.sql`select name, comment, summary, created_at from reviews where venue_id = ${v.id} and comment is not null and not is_test order by created_at desc limit 3`;
+    const menu = venueMenu(v);
     const text = `\u{1F4CD} <b>${esc2(v.name)}</b>${v.category || v.kind ? ` \xB7 <i>${esc2(v.category ?? KIND_ONE[v.kind] ?? "")}</i>` : ""}
 \u043C. ${esc2(v.metro)}${v.address ? `, ${esc2(v.address)}` : ""}` + (km != null && place.center ? ` \xB7 <i>~${String(km).replace(".", ",")} \u043A\u043C \u043E\u0442 \u0446\u0435\u043D\u0442\u0440\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0438</i>` : "") + `
 ` + (by ? `\u{1F4AC} <i>\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u043B(\u0430) \u0432 \u0447\u0430\u0442\u0435: ${esc2(by)}</i>
@@ -1898,12 +1927,12 @@ ${det.join("\n\n")}</blockquote>`;
 ` : "") + (!rule.v2 && (v.avg_check || v.ya_rating) ? `${v.avg_check ? `\u{1F4B0} ${esc2(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " \xB7 " : ""}${v.ya_rating ? `\u042F\u043D\u0434\u0435\u043A\u0441 ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}
 ` : "") + (rt?.n ? `\u2B50 <b>${String(rt.place).replace(".", ",")}</b> \u0438\u0437 5 \xB7 ${rt.n} ${plural(rt.n, "\u043E\u0446\u0435\u043D\u043A\u0430", "\u043E\u0446\u0435\u043D\u043A\u0438", "\u043E\u0446\u0435\u043D\u043E\u043A")} \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439${rt.vibe ? ` \xB7 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0430 ${String(rt.vibe).replace(".", ",")}` : ""}
 ` : "") + (v.moderation === "watch" ? `\u26A0\uFE0F <i>\u041D\u0430 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0435: \u0431\u044B\u043B\u0438 \u0436\u0430\u043B\u043E\u0431\u044B \u043E\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439</i>
-` : "") + `<blockquote>${esc2(v.description)}</blockquote>
+` : "") + menuLines(menu) + `<blockquote>${esc2(v.description)}</blockquote>
 ` + (fresh.length ? `<blockquote expandable><b>\u041E\u0442\u0437\u044B\u0432\u044B</b>
 ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u2014 ${esc2(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>
 ` : "") + `${[v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" \xB7 ")}
 
-<a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a>` + (rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` \xB7 <a href="${esc2(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">\u041C\u0435\u043D\u044E \u043D\u0430 \u041A\u0430\u0440\u0442\u0430\u0445</a>` : "") + (v.origin === "yandex" ? "" : ` \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc2(v.source_url)}">${esc2(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
+<a href="${yandexMapsUrl(v)}">\u041C\u0430\u0440\u0448\u0440\u0443\u0442</a>` + (menu ? ` \xB7 <a href="${esc2(menu.url)}">${menu.scope === "network" ? "\u041C\u0435\u043D\u044E \u0441\u0435\u0442\u0438" : "\u041F\u043E\u043B\u043D\u043E\u0435 \u043C\u0435\u043D\u044E"}</a>` : rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` \xB7 <a href="${esc2(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">\u041C\u0435\u043D\u044E \u043D\u0430 \u041A\u0430\u0440\u0442\u0430\u0445</a>` : "") + (v.origin === "yandex" ? "" : ` \xB7 <i>\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A: <a href="${esc2(v.source_url)}">${esc2(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
     const more = all.length > ids.length;
     const fullUrl = this.env.placesUrl ? this.placesLink(place, rule.cap) : null;
     const kb = { reply_markup: { inline_keyboard: [
@@ -3074,7 +3103,7 @@ async function handleRequest(req, bot2) {
         (select coalesce(json_agg(x), '[]') from (select coalesce(summary, left(comment, 140)) as text, name, created_at::date::text as date from reviews
           where venue_id = v.id and comment is not null and not is_test order by created_at desc limit 3) x) as reviews
       from venues v left join venue_ratings vr on vr.venue_id = v.id where v.is_active order by v.name`;
-    return json(rows);
+    return json(rows.map((v) => ({ ...v, menu_info: venueMenu(v) })));
   }
   if (path.endsWith("/tick")) {
     if (key !== bot2.env.webhookSecret) return json({ error: "forbidden" }, 403);
