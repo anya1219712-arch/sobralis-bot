@@ -139,7 +139,6 @@ export async function handleBooking(host: Host, cb: any, ctx: Context) {
     if (link) rows.push([{ text: new URL(link).hostname === "t.me" ? "Бот заведения для бронирования" : "Бронирование на сайте", url: link }]);
     if (phone) rows.push([{ text: "Скопировать телефон", copy_text: { text: phone } }]);
     if (!link && maps) rows.push([{ text: "Контакты на странице заведения", url: maps }]);
-    rows.push([button("Обновить статус", "open")]);
     const key = `bookingpanel:${ctx.r.id}`, prior = await host.session(key), extra = { reply_markup: { inline_keyboard: rows } };
     const edited = prior?.id ? await host.edit(ctx.m.chat_id, prior.id, text, extra) : null;
     if (!edited) {
@@ -150,5 +149,5 @@ export async function handleBooking(host: Host, cb: any, ctx: Context) {
   } catch {
     return host.answer(cb.id, "Статус сохранён. Панель не обновилась — откройте «Бронирование» заново", true);
   }
-  return host.answer(cb.id, notice || undefined);
+  return host.answer(cb.id, notice || (action === "open" ? "Статус актуален" : undefined));
 }
