@@ -10,13 +10,14 @@ const rows=[
  {name:'Ресторан без данных',kind:'restaurant',price_level:1},
  {name:'Surf Coffee',kind:'coffee',price_level:1,menu_info:{cuisine_keys:[],label:'Специализация',cuisine:'кофе',highlights:'напитки',url:'https://surfmenu.ru/'}},
  {name:'Дринкит',kind:'coffee',price_level:1},
- {name:'Casa Agave',kind:'bar',price_level:2,menu_info:{cuisine_keys:['mexican'],label:'Кухня',cuisine:'мексиканская',highlights:'тако, начос',url:'https://casa-agave.ru/menu/'}}
+ {name:'Casa Agave',kind:'bar',price_level:2,menu_info:{cuisine_keys:['mexican'],label:'Кухня',cuisine:'мексиканская',highlights:'тако, начос',url:'https://casa-agave.ru/menu/'}},
+ {name:'Кафе с едой',kind:'coffee',browse_kind:'cafe',price_level:1,menu_info:{cuisine_keys:['russian'],cuisine_names:['Русская'],label:'Кухня',cuisine:'русская',highlights:'супы, салаты',url:'https://example.org/menu'}}
 ].map((v,i)=>({...v,id:i+1,rating_n:0,ya_reviews:0,metro:'Тест',origin:'yandex'}));
 function page(search=''){
  const els=new Map<string,any>();
  const el=(id:string)=>{if(!els.has(id))els.set(id,{innerHTML:'',textContent:'',hidden:true,querySelectorAll(){return this.buttons=this.innerHTML.includes('<button')?[...this.innerHTML.matchAll(/data-k="([^"]*)"/g)].map((m:any)=>({dataset:{k:m[1]},onclick:null})):[];}});return els.get(id);};
  const ctx=vm.createContext({document:{getElementById:el},location:{search},URLSearchParams,fetch:()=>Promise.resolve({json:()=>Promise.resolve(rows)}),console});
- vm.runInContext(source,ctx);return {el,ctx,choose(id:string,key:string){const b=el(id).buttons.find((b:any)=>b.dataset.k===key);assert.ok(b,`Missing ${id}:${key}`);b.onclick();}};
+ vm.runInContext(source,ctx);return {el,ctx,choose(id:string,key:string){if(id==='cuisines'){assert.ok(el(id).innerHTML.includes(`value="${key}"`));el(id).value=key;el(id).onchange();return;}const b=el(id).buttons.find((b:any)=>b.dataset.k===key);assert.ok(b,`Missing ${id}:${key}`);b.onclick();}};
 }
 const flush=()=>new Promise(r=>setImmediate(r));
 let n=0;function check(name:string,fn:()=>void){fn();n++;console.log('✅ страница: '+name);}
@@ -29,7 +30,7 @@ check('рестораны показывают только известные �
 p.choose('cuisines','italian');
 check('выбранная кухня исключает неизвестные рестораны',()=>{assert.match(p.el('grid').innerHTML,/Вилла Паста/);assert.doesNotMatch(p.el('grid').innerHTML,/Джонджоли|Ресторан без данных|Surf/);});
 p.choose('prices','1');
-check('пустая комбинация сохраняет доступный сброс',()=>{assert.match(p.el('grid').innerHTML,/не нашлось/);assert.equal(p.el('cuisine-filter').hidden,false);assert.ok(p.el('cuisines').buttons.some((b:any)=>b.dataset.k===''));});
+check('пустая комбинация сохраняет доступный сброс',()=>{assert.match(p.el('grid').innerHTML,/не нашлось/);assert.equal(p.el('cuisine-filter').hidden,false);assert.match(p.el('cuisines').innerHTML,/value=""/);});
 p.choose('cuisines','');
 check('сброс восстанавливает прежние места',()=>assert.match(p.el('grid').innerHTML,/Ресторан без данных/));
 p.choose('kinds','coffee');
@@ -40,4 +41,10 @@ const stale=page('?kind=coffee&cuisine=italian');await flush();
 check('старая ссылка с кухней не скрывает кофейни',()=>{assert.ok(stale.el('cuisine-filter').hidden);assert.match(stale.el('grid').innerHTML,/Дринкит/);});
 const invalid=page('?kind=restaurant&cuisine=constructor');await flush();
 check('неверный параметр не ломает выдачу',()=>assert.match(invalid.el('grid').innerHTML,/Ресторан без данных/));
+p.choose('kinds','cafe');
+check('полноценные кафе отделены от кофеен',()=>{assert.match(p.el('grid').innerHTML,/Кафе с едой/);assert.doesNotMatch(p.el('grid').innerHTML,/Surf Coffee|Дринкит/);assert.equal(p.el('cuisine-filter').hidden,false);});
+p.choose('cuisines','russian');
+check('кухни из API доступны кафе',()=>assert.match(p.el('grid').innerHTML,/Кафе с едой/));
+const dynamic=page('?kind=cafe&cuisine=russian');await flush();
+check('новая кухня передаётся по ссылке',()=>{assert.match(dynamic.el('grid').innerHTML,/Кафе с едой/);assert.equal(dynamic.el('cuisines').value,'russian');});
 console.log(`${n} проверок фильтра страницы: успешно`);

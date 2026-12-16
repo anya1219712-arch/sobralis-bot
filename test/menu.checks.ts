@@ -22,7 +22,7 @@ export async function runMenuChecks(sql: any, bot: Bot, out: any[], check: (name
   const rows=await response.json();
   const known=rows.find((x:any)=>x.id===v.id);
   check('меню: API добавляет сведения к прежним данным',known?.name===v.name&&known?.metro===v.metro&&known?.maps_url===v.maps_url&&known?.menu_info?.url==='https://surfmenu.ru/');
-  check('меню: неизвестные места возвращаются без придуманных сведений',rows.some((x:any)=>x.menu_info===null));
+  check('меню: неизвестные места явно обозначены без придуманных блюд',rows.some((x:any)=>x.menu_info?.status==='unpublished'&&x.menu_info.highlights==='меню не опубликовано'&&x.menu_info.cuisine_keys.length===0));
   await sql`update chats set budget_v2=true where id=${gid}`;
   await bot.showCarousel(r.id,0,null);
   const modern=[...out].reverse().find(x=>x.method==='sendMessage');
