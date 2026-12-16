@@ -404,6 +404,11 @@ globalThis.fetch = realFetch;
   check("бюджет: перед первой подборкой мест — тихий вопрос о комфортном бюджете, а не карусель",
     /какой бюджет на человека вам комфортен/.test(plain(ask.text)) && /видите только вы/.test(plain(ask.text)) &&
     ask.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bq:${rb.id}:1:go`) && !/TV/.test(plain(ask.text)), ask);
+  check("правка по интервью: в маленькой компании — предупреждение, что бюджет могут угадать; кнопка «Плачу за всех» прямо в вопросе",
+    /Вас пока 2/.test(plain(ask.text)) && /могут|догадаться/.test(plain(ask.text)) &&
+    ask.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bp:${rb.id}:org:go`), plain(ask.text));
+  check("правка по интервью: «как в прошлый раз» не показывается, если раньше бюджет не отмечали",
+    !ask.reply_markup.inline_keyboard.flat().some((b: any) => String(b.callback_data).startsWith("bl:")));
   await press2(U.tai, `bq:${rb.id}:1:go`);
   const al = out.slice(n0).filter((o) => o.method === "answerCallbackQuery").pop();
   check("бюджет: подтверждение видит только нажавший (всплывающее окно), в чат ничего не пишется",
@@ -417,6 +422,7 @@ globalThis.fetch = realFetch;
   check("бюджет: подборка — места не дороже самого осторожного бюджета; без данных о цене — в конце",
     capIds.length > 0 && capIds.every((id: number) => pl.get(id) == null || pl.get(id) <= 1) &&
     (firstUnknown < 0 || capIds.slice(firstUnknown).every((id: number) => pl.get(id) == null)) && /📍/.test(car.text ?? ""), { n: capIds.length, car: car?.text?.slice(0, 200) });
+  check("правка по интервью: из подборки мест можно вернуться к сводке", car.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `sv:${rb.id}`));
   check("бюджет: в карточке места — средний чек с пометкой «ориентир»", /Средний чек .*ориентир по Яндекс Картам|Средний чек неизвестен/.test(plain(car.text)), car.text);
   await press2(U.ann, `bq:${rb.id}:2`);
   await press2(U.tai, `bq:${rb.id}:0`);
@@ -446,6 +452,12 @@ globalThis.fetch = realFetch;
   const kbOrg = (await bot.summaryKb(rb.id)).reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
   const sumOrg = plain(await bot.summaryText(rb.id));
   check("бюджет: платит организатор — в групповой сводке нет ни кнопки, ни строки про бюджет", !kbOrg.includes(`bm:${rb.id}`) && !/Бюджет/.test(sumOrg), sumOrg.slice(0, 400));
+  await bot.showCarousel(rb.id, 0, null);
+  check("правка по интервью: платит организатор — в карточках мест в группе нет среднего чека", /📍/.test(last().text ?? "") && !/Средний чек/.test(plain(last().text)), plain(last().text).slice(0, 300));
+  const sumBefore = (await sql`select summary_message_id from rounds where id = ${rb.id}`)[0].summary_message_id;
+  await press2(U.tai, `sv:${rb.id}`);
+  check("правка по интервью: «К сводке» переносит сводку вниз чата",
+    /Чек-лист/.test(plain(last().text)) && (await sql`select summary_message_id from rounds where id = ${rb.id}`)[0].summary_message_id !== sumBefore);
   await press2(U.tai, `bm:${rb.id}`);
   check("бюджет: участнику — только «задаёт организатор», без меню", /задаёт организатор/.test(alertOf().text) && alertOf().show_alert === true);
   await press2(U.tai, `bq:${rb.id}:1`);
@@ -482,6 +494,21 @@ globalThis.fetch = realFetch;
     kbOld.includes(`pq:${rb.id}:1`) && !kbOld.includes(`bm:${rb.id}`) && (await bot.priceRule(rb.id, { price: 2 })).exact === 2 && (await bot.priceRule(rb.id, {})).cap === null);
   await say2(U.ann, "/budgetmode");
   check("бюджет: версия «после» включается обратно", (await bot.priceRule(rb.id, {})).v2 === true);
+  await say2(U.ann, "/stop");
+  // вторая встреча: «как в прошлый раз» и «Плачу за всех» из вопроса о бюджете
+  await say2(U.ann, "/plan Бранч");
+  const [rb2] = await sql`select r.* from rounds r join meetings m on m.id = r.meeting_id where m.chat_id = ${G2.id} and r.status = 'collecting'`;
+  await vote(U.ann, rb2.poll_id, [0]); await vote(U.tai, rb2.poll_id, [0]);
+  await press2(U.tai, `vc:${rb2.id}:0`);
+  check("правка по интервью: «Как в прошлый раз» — без суммы на кнопке", last().reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `bl:${rb2.id}:go` && b.text === "Как в прошлый раз"), last().reply_markup);
+  await press2(U.tai, `bl:${rb2.id}:go`);
+  check("правка по интервью: «Как в прошлый раз» берёт последний бюджет человека, подтверждение — только ему",
+    (await sql`select level from budgets where round_id = ${rb2.id} and user_id = ${U.tai.id}`)[0]?.level === 1 && alertOf().show_alert === true && /до 1000 ₽/.test(alertOf().text), alertOf());
+  await press2(U.tai, `bp:${rb2.id}:org:go`);
+  check("правка по интервью: «Плачу за всех» нажать может только организатор", /решает организатор/.test(alertOf().text));
+  await press2(U.ann, `bp:${rb2.id}:org:go`, 777);
+  check("правка по интервью: организатор нажал «Плачу за всех» — ссылка в личный чат и сразу места без чеков",
+    (alertOf().url ?? "").includes("start=bud_") && /📍/.test(last().text ?? "") && !/Средний чек/.test(plain(last().text)), [alertOf(), plain(last().text).slice(0, 200)]);
   await say2(U.ann, "/stop");
   // учебный чат убираем, чтобы не менять контрольный сценарий метрик (75%)
   await sql`delete from events where chat_id = ${G2.id}`.catch(() => null);
