@@ -1,7 +1,7 @@
 name: Bot regression checks
 on:
   push:
-    branches: ["feature/taisia-menu-cuisine", main]
+    branches: ["feature/taisia-menu-cuisine", "feature/taisia-menu-catalog", main]
   pull_request:
     branches: [main]
 permissions:
@@ -17,6 +17,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - run: python3 scripts/menu-catalog/test_catalog.py
       - run: npm test
       - run: npm run bundle
       - uses: actions/upload-artifact@v4

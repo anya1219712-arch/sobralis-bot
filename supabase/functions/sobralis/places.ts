@@ -11,7 +11,7 @@ export interface Venue {
 }
 
 /** Типы заведений для фильтра в карусели и на странице подборок */
-export const KINDS: Record<string, string> = { coffee: "☕ Кофейни и кафе", restaurant: "🍽 Рестораны", bar: "🍸 Бары" };
+export const KINDS: Record<string, string> = { coffee: "☕ Кофейни", cafe: "Кафе с кухней", restaurant: "🍽 Рестораны", bar: "🍸 Бары" };
 /** Ценовой сегмент по среднему чеку */
 export const PRICES: Record<string, string> = { "1": "💸 Недорого", "2": "💰 Средне", "3": "💎 Дорого" };
 export const PRICE_HINT: Record<string, string> = { "1": "до 1000 ₽", "2": "1000–2500 ₽", "3": "от 2500 ₽" };
@@ -120,3 +120,4 @@ export async function fetchMoscowStations(fetcher: typeof fetch = fetch): Promis
   }
   return [...seen.values()];
 }
+

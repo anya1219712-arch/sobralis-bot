@@ -1,5 +1,7 @@
+import { MENU_CATALOG, CATALOG_CUISINES, CATALOG_DATE } from "./venue-menu-catalog.ts";
+
 /** Кухня и краткое меню. Индивидуальная доработка: Воронкова Таисия, группа 2, команда 08.
- * Данные проверяются вручную по сайтам заведений. Цены и наличие блюд не обещаем.
+ * Краткие сведения взяты из опубликованного меню конкретного места; источник и дата сохранены.
  * Дополнительных таблиц, запросов к сторонним API и изменений голосования нет.
  */
 export interface VenueMenu {
@@ -10,11 +12,16 @@ export interface VenueMenu {
   scope: "network" | "venue";
   label: "Кухня" | "Специализация";
   cuisine_keys: CuisineKey[];
+  cuisine_names?: string[];
+  status?: "published" | "network" | "limited" | "unpublished" | "not_food";
+  kitchen?: boolean;
+  source_url?: string;
+  browse_kind?: string;
 }
-export const CUISINES = { italian: "Итальянская", european: "Европейская", bbq: "Мясная / барбекю", georgian: "Грузинская", mexican: "Мексиканская", chinese: "Китайская" } as const;
-export type CuisineKey = keyof typeof CUISINES;
+export const CUISINES: Record<string,string> = CATALOG_CUISINES;
+export type CuisineKey = string;
 export const isCuisineKey = (key: unknown): key is CuisineKey => typeof key === "string" && Object.hasOwn(CUISINES, key);
-export const supportsCuisineFilter = (kind: unknown) => kind === "restaurant" || kind === "bar";
+export const supportsCuisineFilter = (kind: unknown) => kind === "restaurant" || kind === "bar" || kind === "cafe";
 export const selectedCuisine = (place: { kind?: unknown; cuisine?: unknown }): CuisineKey | null => supportsCuisineFilter(place.kind) && isCuisineKey(place.cuisine) ? place.cuisine : null;
 type Profile = VenueMenu & { aliases: string[]; surf?: boolean };
 export const MENU_PROFILES: readonly Profile[] = [
@@ -32,22 +39,60 @@ const norm = (value: string) => value.normalize("NFKC").toLowerCase().replace(/�
 const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Не угадываем кухню по названию. Только явные проверенные соответствия. */
-export function venueMenu(venue: { name?: unknown; city?: unknown }): VenueMenu | null {
+export interface MenuVenue { id?: unknown; name?: unknown; city?: unknown; maps_url?: unknown; kind?: unknown; category?: unknown; }
+export function venueMenu(venue: MenuVenue): VenueMenu | null {
   if (typeof venue?.name !== "string" || (venue.city != null && venue.city !== "Москва")) return null;
   const name = norm(venue.name);
   const profile = MENU_PROFILES.find(p => p.aliases.some(alias => norm(alias) === name) || (p.surf && /^surf coffee [xх×] .+$/u.test(name)));
-  if (!profile) return null;
-  const { aliases: _aliases, surf: _surf, ...menu } = profile;
-  return { ...menu, cuisine_keys: [...menu.cuisine_keys] };
+  const record = Object.hasOwn(MENU_CATALOG, String(venue.id)) ? MENU_CATALOG[String(venue.id)] : undefined;
+  const mapId = typeof venue.maps_url === "string" ? venue.maps_url.match(/\/maps\/org\/(?:[^/]+\/)?(\d+)/)?.[1] : undefined;
+  // Both name and the exact venue URL must agree. Fixture IDs or another branch never inherit data.
+  if (record && norm(record.n) === name && (!record.y || mapId === record.y)) {
+    const keys = record.c.filter(isCuisineKey);
+    const names = keys.map(k => CUISINES[k]);
+    const summary = names.slice(0, 3).map(x => x.toLowerCase()).join(", ") + (names.length > 3 ? " и др." : "");
+    const source = typeof venue.maps_url === "string" ? venue.maps_url.split("?")[0].replace(/\/?$/, "/") + "menu/" : undefined;
+    if ((record.q === "unpublished" || record.q === "limited") && profile) {
+      const { aliases: _aliases, surf: _surf, ...menu } = profile;
+      const actualKeys = keys.length ? keys : [...menu.cuisine_keys];
+      return { ...menu, cuisine: summary || menu.cuisine, cuisine_keys: actualKeys, cuisine_names: actualKeys.map(k=>CUISINES[k]), status: "network", kitchen: record.k, source_url: menu.url, browse_kind: record.b };
+    }
+    return { label: keys.length ? "Кухня" : "Специализация", cuisine: summary || (record.b === "coffee" ? "кофе и напитки" : ""), highlights: record.h,
+      cuisine_keys: keys, cuisine_names: names, scope: "venue", url: record.u || source || mapsMenuSearch(venue.name), source_url: source,
+      checked_on: CATALOG_DATE, status: record.q as VenueMenu["status"], kitchen: record.k, browse_kind: record.b };
+  }
+  if (profile) {
+    const { aliases: _aliases, surf: _surf, ...menu } = profile;
+    return { ...menu, cuisine_keys: [...menu.cuisine_keys], cuisine_names: menu.cuisine_keys.map(k=>CUISINES[k]), status: "network", kitchen: menu.cuisine_keys.length > 0 };
+  }
+  // No invented dishes: every real card has a useful source link and an explicit unpublished state.
+  if (venue.id != null || venue.category || venue.maps_url) {
+    const source = typeof venue.maps_url === "string" && /^https:\/\//.test(venue.maps_url) ? venue.maps_url.split("?")[0].replace(/\/?$/, "/") + "menu/" : mapsMenuSearch(venue.name);
+    return { label: "Специализация", cuisine: "", highlights: "краткое меню пока не добавлено", cuisine_keys: [], cuisine_names: [], url: source, source_url: source,
+      checked_on: CATALOG_DATE, scope: "venue", status: "unpublished", kitchen: false };
+  }
+  return null;
 }
 
+const mapsMenuSearch = (name: string) => "https://yandex.ru/maps/?text=" + encodeURIComponent(name + " Москва меню");
+
+/** Separate full cafes from coffee shops without changing the original database category. */
+export function browseKind(venue: MenuVenue): string {
+  const menu = venueMenu(venue);
+  return menu?.browse_kind || (venue.kind === "coffee" && menu?.kitchen ? "cafe" : String(venue.kind ?? ""));
+}
+export const matchesVenueKind = (venue: MenuVenue, kind: unknown) => !kind || browseKind(venue) === kind;
+
 /** Не присваиваем кухню кофейне или неизвестному месту по категории/названию. */
-export function matchesCuisine(venue: { name?: unknown; city?: unknown }, key: CuisineKey): boolean {
+export function matchesCuisine(venue: MenuVenue, key: CuisineKey): boolean {
   return venueMenu(venue)?.cuisine_keys.includes(key) ?? false;
 }
 
 /** В Telegram - две строки в существующем сообщении. Не создаёт кнопок и событий. */
 export function menuLines(menu: VenueMenu | null): string {
   if (!menu) return "";
-  return `${menu.label}: <b>${escape(menu.cuisine)}</b>\n${menu.scope === "network" ? "В меню сети" : "В меню"}: ${escape(menu.highlights)}\n`;
+  const prefix = menu.status === "limited" ? "По карточке" : menu.status === "not_food" ? "Формат" : menu.status === "unpublished" ? "Меню" : menu.scope === "network" ? "В меню сети" : "В меню";
+  return (menu.cuisine ? `${menu.label}: <b>${escape(menu.cuisine)}</b>\n` : "") + `${prefix}: ${escape(menu.highlights)}\n`;
 }
+
+export const menuLinkLabel = (menu: VenueMenu) => menu.status === "unpublished" ? "Проверить меню" : menu.status === "not_food" ? "Карточка места" : menu.scope === "network" ? "Меню сети" : "Открыть меню";

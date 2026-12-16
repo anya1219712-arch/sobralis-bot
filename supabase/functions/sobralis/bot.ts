@@ -5,7 +5,7 @@
 // в Telegram (tg) и текущее время (now) ему передают снаружи. Поэтому его можно
 // прогонять в тестах на компьютере и запускать в Supabase Edge Functions.
 
-import { venueMenu, menuLines, CUISINES, isCuisineKey, matchesCuisine, selectedCuisine, supportsCuisineFilter, type CuisineKey } from "./venue-menu.ts";
+import { venueMenu, menuLines, menuLinkLabel, browseKind, matchesVenueKind, CUISINES, isCuisineKey, matchesCuisine, selectedCuisine, supportsCuisineFilter, type CuisineKey } from "./venue-menu.ts";
 
 import {
   parseAvailability, describe, describeDelta, findSlots, fmtTime, mergeIntervals, mergeParsed, isAdditive, looksLikeAvailability,
@@ -1107,7 +1107,7 @@ export class Bot {
       `<blockquote>${esc(v.description)}</blockquote>\n` +
       (fresh.length ? `<blockquote expandable><b>Отзывы</b>\n${fresh.map((x) => `«${esc((x.summary || x.comment).slice(0, 160))}» — ${esc(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>\n` : "") +
       `${[v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" · ")}\n\n` +
-      `<a href="${yandexMapsUrl(v)}">Маршрут</a>` + (menu ? ` · <a href="${esc(menu.url)}">${menu.scope === "network" ? "Меню сети" : "Полное меню"}</a>` : (rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` · <a href="${esc(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">Меню на Картах</a>` : "")) + (v.origin === "yandex" ? "" : ` · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
+      `<a href="${yandexMapsUrl(v)}">Маршрут</a>` + (menu ? ` · <a href="${esc(menu.url)}">${menuLinkLabel(menu)}</a>` : (rule.v2 && /\/maps\/org\//.test(v.maps_url ?? "") ? ` · <a href="${esc(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">Меню на Картах</a>` : "")) + (v.origin === "yandex" ? "" : ` · <i>источник: <a href="${esc(v.source_url)}">${esc(v.source_title)}, ${sourceDate(v.source_date)}</a></i>`);
     const more = all.length > ids.length;
     const fullUrl = this.env.placesUrl ? this.placesLink(place, rule.cap) : null;
     const cuisines = await this.cuisineChoices(r.id, place);
@@ -1170,11 +1170,10 @@ export class Bot {
         order by vr.place desc, vr.n desc limit 100`).map((x: { id: number }) => x.id);
     }
     const rows: Venue[] = await this.sql`select * from venues where is_active and city = 'Москва'
-      and (${place.kind ?? null}::text is null or kind = ${place.kind ?? null})
       and (${exact}::int is null or price_level = ${exact})
       and (${cap}::int is null or price_level is null or price_level <= ${cap})`;
     const cuisine = selectedCuisine(place);
-    const all = cuisine ? rows.filter(v => matchesCuisine(v, cuisine)) : rows;
+    const all = rows.filter(v => matchesVenueKind(v, place.kind) && (!cuisine || matchesCuisine(v, cuisine)));
     const ranked0 = (await this.withRatings(rankVenues(all, await this.stations(), place.mid ?? midpoint([]), place.format ?? undefined, place.vibe ?? undefined)))
       .filter((x) => !place.mid || x.km <= 8).slice(0, 150);
     // под бюджет: места с известной ценой — первыми, без данных о цене — в конце
@@ -1201,9 +1200,9 @@ export class Bot {
     if (!supportsCuisineFilter(place.kind)) return [];
     const ids = await this.candidates(roundId, { ...place, cuisine: null });
     if (!ids.length) return [];
-    const rows = await this.sql`select name from venues where id in ${this.sql(ids)}`;
+    const rows = await this.sql`select * from venues where id in ${this.sql(ids)}`;
     return (Object.entries(CUISINES) as [CuisineKey, string][]).map(([key, title]) =>
-      [key, title, rows.filter((v: { name: string }) => matchesCuisine(v, key)).length] as [CuisineKey, string, number]).filter(x => x[2] > 0);
+      [key, title, rows.filter((v: { name: string }) => matchesCuisine(v, key)).length] as [CuisineKey, string, number]).filter(x => x[2] > 0).sort((a,b)=>b[2]-a[2] || a[1].localeCompare(b[1], "ru"));
   }
 
   /** Панель занимает то же сообщение карусели; опрос Telegram никогда не редактируется как текст. */
@@ -1218,10 +1217,15 @@ export class Bot {
     return sent;
   }
 
-  async cuisineMenu(roundId: string, messageId: number | null) {
+  async cuisineMenu(roundId: string, messageId: number | null, page = 0) {
     const { r } = await this.roundCtx(roundId);
     const place = r.place ?? {}, choices = await this.cuisineChoices(r.id, place);
-    const rows: [string, string][][] = choices.map(([key, title, n]) => [[`${selectedCuisine(place) === key ? "✓ " : ""}${title} · ${n}`, `cu:${r.id}:${key}`]]);
+    const pages = Math.max(1, Math.ceil(choices.length / 10));
+    page = Math.max(0, Math.min(Number.isFinite(page) ? Math.floor(page) : 0, pages - 1));
+    const buttons: [string,string][] = choices.slice(page * 10, page * 10 + 10).map(([key,title,n]) => [`${selectedCuisine(place) === key ? "✓ " : ""}${title} · ${n}`, `cu:${r.id}:${key}`]);
+    const rows: [string, string][][] = [];
+    for (let i=0; i<buttons.length; i+=2) rows.push(buttons.slice(i,i+2));
+    if (pages > 1) rows.push([["◀️", `cu:${r.id}:open:${(page+pages-1)%pages}`], [`${page+1} / ${pages}`, "noop"], ["▶️", `cu:${r.id}:open:${(page+1)%pages}`]]);
     rows.push([[`${selectedCuisine(place) ? "" : "✓ "}Любая кухня`, `cu:${r.id}:all`]], [["↩️ К местам", `cu:${r.id}:back`]]);
     return this.cuisinePanel(r.id, messageId, "Кухня\n\nФильтр учитывает только места с проверенными сведениями о кухне. «Любая кухня» вернёт все варианты.", rows);
   }
@@ -1405,10 +1409,10 @@ export class Bot {
         if (chatId !== m.chat_id || !isMember) return this.answer(cb.id, "Фильтр доступен участникам в чате встречи", true);
         if (r.status !== "collecting") return this.answer(cb.id, "Встреча уже назначена. Сначала откройте изменение встречи", true);
         const place = r.place ?? {};
-        if (!supportsCuisineFilter(place.kind) && b !== "all") return this.answer(cb.id, "Сначала выберите рестораны или бары. Для кофеен фильтра по кухне нет", true);
+        if (!supportsCuisineFilter(place.kind) && b !== "all") return this.answer(cb.id, "Сначала выберите рестораны, кафе с кухней или бары. Для кофеен фильтра по кухне нет", true);
         const car = await this.session(`car:${r.id}`);
         const cardId = car?.id === msgId ? msgId : null;
-        if (b === "open") { await this.answer(cb.id); return this.cuisineMenu(r.id, cardId); }
+        if (b === "open") { await this.answer(cb.id); return this.cuisineMenu(r.id, cardId, Number(c) || 0); }
         if (b === "back") { await this.answer(cb.id); return this.showCarousel(r.id, 0, cardId); }
         if (b !== "all" && !isCuisineKey(b)) return this.answer(cb.id, "Неизвестная кухня", true);
         const value = b === "all" ? null : b as CuisineKey;
@@ -2248,12 +2252,12 @@ export async function handleRequest(req: Request, bot: Bot): Promise<Response> {
     return json(row.m);
   }
   if (path.endsWith("/venues")) {
-    const rows = await bot.sql`select v.id, v.name, v.address, v.metro, v.formats, v.vibes, v.description, v.source_title, v.source_url, v.source_date::text as source_date,
+    const rows = await bot.sql`select v.id, v.name, v.city, v.address, v.metro, v.formats, v.vibes, v.description, v.source_title, v.source_url, v.source_date::text as source_date,
         v.kind, v.category, v.photo_url, v.maps_url, v.moderation, v.lat, v.lng, v.avg_check, v.price_level, v.ya_rating, v.ya_reviews, v.origin, coalesce(vr.n, 0) as rating_n, vr.place::float as rating, vr.vibe::float as rating_vibe,
         (select coalesce(json_agg(x), '[]') from (select coalesce(summary, left(comment, 140)) as text, name, created_at::date::text as date from reviews
           where venue_id = v.id and comment is not null and not is_test order by created_at desc limit 3) x) as reviews
       from venues v left join venue_ratings vr on vr.venue_id = v.id where v.is_active order by v.name`;
-    return json(rows.map((v: { name: string }) => ({ ...v, menu_info: venueMenu(v) })));
+    return json(rows.map((v: { name: string }) => ({ ...v, browse_kind: browseKind(v), menu_info: venueMenu(v) })));
   }
   if (path.endsWith("/tick")) {
     if (key !== bot.env.webhookSecret) return json({ error: "forbidden" }, 403);

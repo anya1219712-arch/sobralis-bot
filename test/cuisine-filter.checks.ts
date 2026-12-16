@@ -55,4 +55,12 @@ export async function runCuisineFilterChecks(sql:any,bot:Bot,out:any[],check:(na
   check('кухня: повтор той же кухни не создаёт новый опрос',(await state()).place.ppoll.id===chosen);
   await sql`update rounds set status='confirmed' where id=${r.id}`;const frozen=JSON.stringify((await state()).place);await press('ca:georgian');
   check('кухня: назначенную встречу фильтр не меняет',JSON.stringify((await state()).place)===frozen);
+  const original=bot.cuisineChoices.bind(bot);
+  try {
+    bot.cuisineChoices=async()=>Array.from({length:24},(_,i)=>[`cuisine_${i}`,`Кухня ${i}`,24-i] as [string,string,number]);
+    await bot.cuisineMenu(r.id,null,1);
+    const panel=latest(), buttons=panel.reply_markup.inline_keyboard.flat();
+    check('кухня: длинный список разбит на страницы',buttons.some((b:any)=>b.text==='2 / 3')&&buttons.some((b:any)=>b.callback_data===`cu:${r.id}:cuisine_10`)&&!buttons.some((b:any)=>b.callback_data===`cu:${r.id}:cuisine_0`));
+    check('кухня: список остаётся компактным и имеет сброс',panel.reply_markup.inline_keyboard.length<=8&&buttons.every((b:any)=>Buffer.byteLength(b.callback_data)<=64)&&buttons.some((b:any)=>b.callback_data===`cu:${r.id}:all`));
+  } finally { bot.cuisineChoices=original; }
 }

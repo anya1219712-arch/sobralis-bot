@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { MENU_PROFILES, venueMenu, menuLines, matchesCuisine, supportsCuisineFilter, selectedCuisine, isCuisineKey } from "../supabase/functions/sobralis/venue-menu.ts";
+import { MENU_PROFILES, venueMenu, menuLines, matchesCuisine, supportsCuisineFilter, selectedCuisine, isCuisineKey, browseKind, matchesVenueKind } from "../supabase/functions/sobralis/venue-menu.ts";
+import { MENU_CATALOG, CATALOG_CUISINES } from "../supabase/functions/sobralis/venue-menu-catalog.ts";
 
 let count = 0;
 function test(name: string, fn: () => void) { fn(); count++; console.log(`✅ меню: ${name}`); }
@@ -33,4 +34,16 @@ test("неизвестный ресторан не попадает под вы�
 test("устаревшая кухня игнорируется в кофейнях", () => assert.equal(selectedCuisine({kind:"coffee",cuisine:"italian"}),null));
 test("произвольные и служебные ключи отклоняются", () => { for (const key of ["constructor","__proto__","sushi",null,12]) assert.equal(isCuisineKey(key),false); });
 test("список кухонь результата защищён от изменения каталога", () => { const m=venueMenu({name:"Вилла Паста"})!;m.cuisine_keys.length=0;assert.deepEqual(venueMenu({name:"Вилла Паста"})?.cuisine_keys,["italian","european"]); });
+const entries=Object.entries(MENU_CATALOG);
+const input=([id,x]:typeof entries[number])=>({id:Number(id),name:x.n,city:'Москва',maps_url:x.y?`https://yandex.ru/maps/org/venue/${x.y}/`:undefined,kind:x.b});
+test("все 2550 действующих карточек описаны",()=>assert.equal(entries.length,2550));
+test("все записи возвращают безопасное краткое меню и источник",()=>{for(const e of entries){const m=venueMenu(input(e))!;assert.ok(m);assert.ok(m.highlights.length>0&&m.highlights.length<=200, e[1].n);assert.equal(new URL(m.url).protocol,'https:');assert.ok(menuLines(m).length<500);}});
+test("нет технических и товарных категорий вместо блюд",()=>{for(const [,x] of entries)assert.doesNotMatch(x.h,/без категории|аксессуар|футболк|мерч|сувенир/iu,x.n);});
+test("все кухни имеют подписи и безопасные callback-ключи",()=>{for(const [key,title] of Object.entries(CATALOG_CUISINES)){assert.match(key,/^[a-z][a-z_]{0,21}$/);assert.ok(title.length>0);assert.ok(Buffer.byteLength(`cu:00000000-0000-0000-0000-000000000000:${key}`)<=64);}});
+test("неизвестная кухня не выводится из меню",()=>{for(const [,x] of entries)if(!x.k)assert.deepEqual(x.c,[],x.n);});
+test("сеть кофеен не попадает под национальную кухню",()=>{for(const e of entries.filter(([,x])=>/^(Surf Coffee|Дринкит|Drinkit)(?:$| x )/i.test(x.n))){assert.deepEqual(venueMenu(input(e))!.cuisine_keys,[],e[1].n);assert.equal(browseKind(input(e)),'coffee');}});
+test("кафе с кухней доступны отдельно от кофеен",()=>{const e=entries.find(([,x])=>x.b==='cafe'&&x.c.length)!;const v={...input(e),kind:'coffee'};assert.equal(browseKind(v),'cafe');assert.ok(matchesVenueKind(v,'cafe'));assert.equal(matchesVenueKind(v,'coffee'),false);assert.ok(supportsCuisineFilter('cafe'));});
+test("чужой филиал не наследует сведения по совпавшему ID",()=>{const e=entries.find(([,x])=>x.y&&x.c.length&&!MENU_PROFILES.some(p=>p.aliases.includes(x.n)))!;const m=venueMenu({...input(e),maps_url:'https://yandex.ru/maps/org/other/999999999999/'})!;assert.equal(m.status,'unpublished');assert.deepEqual(m.cuisine_keys,[]);});
+test("переименованное место не наследует прошлое меню",()=>{const e=entries.find(([,x])=>x.y&&x.c.length)!;assert.equal(venueMenu({...input(e),name:'Совсем другое место'})!.status,'unpublished');});
+test("неопубликованное меню и не пищевые места обозначены явно",()=>{for(const e of entries.filter(([,x])=>x.q==='unpublished'||x.q==='not_food')){const m=venueMenu(input(e))!;assert.ok(['unpublished','not_food','network'].includes(m.status!));if(m.status!=='network')assert.match(m.highlights,/пока не добавлено|не заявлено/);}});
 console.log(`\n${count} проверок меню и кухни: успешно`);
