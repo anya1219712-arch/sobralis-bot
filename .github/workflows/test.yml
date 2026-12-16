@@ -17,6 +17,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - run: python3 scripts/menu-catalog/test_catalog.py
       - run: npm test
       - run: npm run bundle
       - uses: actions/upload-artifact@v4
