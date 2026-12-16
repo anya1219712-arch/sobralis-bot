@@ -5,11 +5,19 @@ import { bookingPhone, bookingUrl } from "../supabase/functions/sobralis/booking
 /** Изолированные сквозные проверки на том же настоящем PostgreSQL; Telegram имитируется. */
 export async function runBookingChecks(sql: any, check: (name: string, cond: boolean, extra?: any) => void) {
   const out: any[] = []; let mid = 80000, uiDown = false;
+  const messages = new Map<number, string>(), deleted = new Set<number>();
   const now = new Date("2026-12-16T12:00:00Z"), future = new Date("2026-12-19T16:00:00Z");
   const tg = async (method: string, p: any) => {
     out.push({ method, ...p });
     if (uiDown && ["sendMessage", "editMessageText"].includes(method)) throw new Error("telegram test outage");
-    return method === "sendMessage" ? { message_id: ++mid } : true;
+    const body = JSON.stringify([p.text, p.reply_markup]);
+    if (method === "sendMessage") { messages.set(++mid, body); return { message_id: mid }; }
+    if (method === "editMessageText") {
+      if (deleted.has(p.message_id)) throw new Error("Bad Request: message to edit not found");
+      if (messages.get(p.message_id) === body) throw new Error("Bad Request: message is not modified");
+      messages.set(p.message_id, body);
+    }
+    return true;
   };
   const bot = new Bot({ sql, tg, now: () => now, env: { webhookSecret: "test", bookingEnabled: true, premiumEmoji: false, buttonIcons: false } });
   const disabled = new Bot({ sql, tg, now: () => now, env: { webhookSecret: "test", bookingEnabled: false } });
@@ -49,6 +57,12 @@ export async function runBookingChecks(sql: any, check: (name: string, cond: boo
   await press(A); const p0 = panel();
   check("BR06: доступен сайт с бронированием и копирование проверенного телефона", p0.reply_markup.inline_keyboard.flat().some((x: any) => x.url === "https://delicatessen.bar/") && p0.reply_markup.inline_keyboard.flat().some((x: any) => x.copy_text?.text === "+74956993952"));
   check("BR07: панель не обещает реальную бронь и экранирует HTML", /не создаёт бронь/.test(p0.text) && /&lt;тест&gt;/.test(p0.text));
+  const sendsBefore = out.filter(x => x.method === "sendMessage").length;
+  await press(A); await press(B);
+  check("BR40: повторное открытие и старая кнопка обновления не дублируют неизменённую панель", out.filter(x => x.method === "sendMessage").length === sendsBefore && /Статус актуален/.test(last("answerCallbackQuery").text) && !panel().reply_markup.inline_keyboard.flat().some((x: any) => x.text === "Обновить статус"));
+  const priorPanel = await bot.session(`bookingpanel:${r.id}`);
+  deleted.add(priorPanel.id); await press(A);
+  check("BR41: удалённая панель восстанавливается одним новым сообщением", out.filter(x => x.method === "sendMessage").length === sendsBefore + 1 && (await bot.session(`bookingpanel:${r.id}`)).id !== priorPanel.id);
   await press(X, "claim", 0); await press(N, "claim", 0);
   check("BR08: посторонний и отказавшийся от участия не получают задачу", (await state()).state === "open" && /участникам/.test(last("answerCallbackQuery").text));
   await press(A, "claim", 0, "br", { ...G, id: -19002 });
