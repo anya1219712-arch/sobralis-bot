@@ -11,7 +11,7 @@ import {
 } from "./parser.ts";
 import {
   matchStation, midpoint, nearestStation, distanceKm, rankVenues, yandexMapsUrl, sourceDate, fetchMoscowStations,
-  FORMATS, VIBES, type Station, type Venue, type Ranked,
+  FORMATS, VIBES, GOALS, type Station, type Venue, type Ranked,
   KINDS, PRICES, PRICE_HINT, priceLevel,
 } from "./places.ts";
 const KIND_ONE: Record<string, string> = { coffee: "кофейня", restaurant: "ресторан", bar: "бар" };
@@ -266,7 +266,7 @@ export class Bot {
   welcomeText() {
     return `🗓 Здравствуйте! Я <b>Собрались</b> — помогу договориться о встрече без длинной переписки.\n\n` +
       `Нажмите «🗓 Запланировать встречу» — я спрошу, кто идёт, соберу, когда всем удобно и откуда едут, и подберу место посередине. ` +
-      `Обсуждаете как обычно, я не вмешиваюсь, пока не позовут.\n\n<i>Команды есть и в меню «/»: /plan Название — начать, /collect — сводка.</i>`;
+      `Обсуждаете как обычно, я не вмешиваюсь.\n\n<i>Сам по себе я ничего не собираю — начинаю, только когда кто-то нажмёт кнопку ниже.</i>\n\n<i>Команды есть и в меню «/»: /plan Название — начать, /collect — сводка.</i>`;
   }
   startKb(withHelp = true) {
     return this.kb([[["🗓 Запланировать встречу", "np:start"]], ...(withHelp ? [[["❓ Как это работает", "np:help"]]] as [string, string][][] : [])]);
@@ -507,7 +507,7 @@ export class Bot {
     });
     await this.sql`update rounds set poll_id = ${poll.poll.id}, poll_message_id = ${poll.message_id},
       members_count = ${typeof members === "number" ? members : null} where id = ${r.id}`;
-    const pin = await this.send(chatId, await this.plashkaText(r.id));
+    const pin = await this.send(chatId, await this.plashkaText(r.id), await this.plashkaKb(r.id));
     await this.sql`update rounds set pin_message_id = ${pin.message_id} where id = ${r.id}`;
     await this.tg("pinChatMessage", { chat_id: chatId, message_id: pin.message_id, disable_notification: true }).catch(() => null);
     await this.cleanup(chatId, null);
@@ -525,16 +525,27 @@ export class Bot {
     return [go.length ? `✅ <b>Идут</b> · ${go.join(", ")}` : "", maybe.length ? `🤔 <b>Думают</b> · ${maybe.join(", ")}` : "", no.length ? `🙅 <b>Не смогут</b> · ${no.join(", ")}` : ""]
       .filter(Boolean).join("\n");
   }
-  async plashkaText(roundId: string) {
+  /** Закреплённая плашка: всегда один текущий шаг — сначала время, потом место */
+  async plashkaText(roundId: string, collected = false) {
     const { r, m } = await this.roundCtx(roundId);
-    const me = await this.getMe();
-    return (m.is_test ? "🧪 <i>учебная встреча</i>\n" : "") +
-      `🗓 <b>«${esc(m.title)}»</b> · собираем участников${r.number > 1 ? ` · неделя ${r.number}` : ""}\n` +
-      `<i>Отметьтесь в опросе выше — время и пожелания учитываю только у участников.</i>\n\n` +
-      `${this.peopleLine(await this.participants(r.id))}\n\n` +
-      `<blockquote expandable><b>Как договоримся</b>\n1 · Отметьтесь в опросе выше\n2 · Обсудите в чате, когда можете и с какого метро удобно\n` +
-      `3 · /collect или «@${me.username} собери» — пришлю сводку с чек-листом\n4 · Голосуем за время и место кнопками\n5 · Встреча назначена — закреплю и напомню</blockquote>\n` +
-      `<i>Когда будете готовы — /collect или «@${me.username} собери».</i>`;
+    const ps = await this.participants(r.id);
+    const going = ps.filter((p) => p.status !== "no").length;
+    const head = (m.is_test ? "🧪 <i>учебная встреча</i>\n" : "") +
+      `🗓 <b>«${esc(m.title)}»</b>${r.number > 1 ? ` · неделя ${r.number}` : ""}\n\n` +
+      `${this.peopleLine(ps)}\n\n`;
+    const step = collected || r.summary_message_id
+      ? `➡️ <b>Шаг 3 из 3 · голосуем</b>\nВремя и место — в сводке, голосуйте кнопками в ней.\n` +
+        `<i>Что-то изменилось? Напишите в чат и нажмите «🔄 Обновить» в сводке.</i>`
+      : !going
+      ? `➡️ <b>Шаг 1 из 3 · кто идёт</b>\nОтметьтесь в опросе выше — время и пожелания учитываю только у участников.`
+      : `➡️ <b>Шаг 2 из 3 · время</b>\nНапишите в чат обычными словами, когда вам удобно и откуда поедете — например <i>«чт после 19, я с Курской»</i>.\n\n` +
+        `<i>Место пока не выбираем: подберу его посередине, когда будет понятно время. Своё место тоже можно написать в чат — учту.</i>\n\n` +
+        `Когда все написали — «📋 Собрать варианты».`;
+    return head + step;
+  }
+  async plashkaKb(roundId: string, collected = false) {
+    const { r } = await this.roundCtx(roundId);
+    return this.kb([[collected || r.summary_message_id ? ["📋 Показать сводку", `sv:${r.id}`] : ["📋 Собрать варианты", `co:${r.id}`]]]);
   }
 
   // deno-lint-ignore no-explicit-any
@@ -552,7 +563,7 @@ export class Bot {
     }
     await this.event("poll_vote", { round: r.id, meeting: r.meeting_id, user: user.id, test: r.is_test, props: { options: pa.option_ids } });
     const { m } = await this.roundCtx(r.id);
-    if (r.pin_message_id && r.status === "collecting") await this.edit(m.chat_id, r.pin_message_id, await this.plashkaText(r.id));
+    if (r.pin_message_id && r.status === "collecting") await this.edit(m.chat_id, r.pin_message_id, await this.plashkaText(r.id), await this.plashkaKb(r.id));
   }
 
   // ---------- сводка по команде ----------
@@ -627,6 +638,8 @@ export class Bot {
     // одна сводка: старую и служебные сообщения убираем
     if (r.summary_message_id) await this.del(chatId, r.summary_message_id);
     await this.cleanup(chatId, r.id);
+    // плашка переходит на шаг «голосуем» (до отправки сводки — чтобы сводка была последним сообщением)
+    if (r.pin_message_id) await this.edit(chatId, r.pin_message_id, await this.plashkaText(r.id, true), await this.plashkaKb(r.id, true)).catch(() => null);
     const sent = await this.send(chatId, await this.summaryText(r.id), await this.summaryKb(r.id));
     await this.sql`update rounds set summary_message_id = ${sent.message_id} where id = ${r.id}`;
   }
@@ -688,7 +701,7 @@ export class Bot {
       const v = vt.get(slotKey(s)) ?? [];
       return `${["⭐", "2️⃣", "3️⃣"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)} — ${who}` +
         (v.length ? `\n      ✅ <b>${v.length}</b> · ${v.map(esc).join(", ")}` : "");
-    }).join("\n") + "\n";
+    }).join("\n\n") + "\n"; // длинные варианты не сливаются: между ними пустая строка
     t += `\n📍 <b>Место</b>\n`;
     const st = Object.values(place.stations ?? {}) as { name: string; station: string }[];
     if (place.chosen && place.chosen !== "none") t += `✅ <b>${esc(place.chosen_name ?? "")}</b>\n`;
@@ -698,14 +711,16 @@ export class Bot {
       const det: string[] = [];
       if (st.length) det.push(`<b>Откуда едут</b>\n${st.map((x) => `${esc(x.name)} — ${esc(x.station)}`).join("\n")}`);
       if (place.mentioned?.length) det.push(`<b>Предлагали</b>\n${place.mentioned.map((x: { name: string; by?: string }) => `${esc(x.name)}${x.by ? ` · ${esc(x.by)}` : ""}`).join("\n")}`);
-      if (place.format || place.vibe || place.price) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" · ")}`);
+      if (place.goal && GOALS[place.goal]) det.push(`<b>Цель</b> · ${GOALS[place.goal].label}`);
+      else if (place.format || place.vibe || place.price) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" · ")}`);
       if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>\n`;
-      if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>Место ещё не обсуждали — откройте подборку или «Обсудить место».</i>\n`;
+      if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>Место ещё не обсуждали — откройте подборку «📍 Места».</i>\n`;
+      if (!place.mentioned?.length) t += `<i>Есть своё место на примете? Напишите название в чат и нажмите «🔄 Обновить» — поставлю его первым в подборке.</i>\n`;
       if (vpl.size) {
         const ids = [...vpl.keys()].filter((k) => k !== "none").map(Number);
         const vn: { id: number; name: string }[] = ids.length ? await this.sql`select id, name from venues where id in ${this.sql(ids)}` : [];
         t += [...vpl.entries()].sort((a, b) => b[1].length - a[1].length)
-          .map(([k, who]) => `✅ <b>${k === "none" ? "Решим сами" : esc(vn.find((x) => String(x.id) === k)?.name ?? "место")}</b> · ${who.length} — ${who.map(esc).join(", ")}`).join("\n") + "\n";
+          .map(([k, who]) => `✅ <b>${k === "none" ? "Решим сами" : esc(vn.find((x) => String(x.id) === k)?.name ?? "место")}</b> · ${who.length} — ${who.map(esc).join(", ")}`).join("\n\n") + "\n";
       }
     }
     if (r.status === "collecting" && slots.length) {
@@ -733,7 +748,8 @@ export class Bot {
       [act.length > 0, "Участники", act.length ? `${act.length} в опросе` : "отметьтесь в опросе «Кто идёт?» выше"],
       [slots.length > 0, "Дата и время", slots.length ? `${slots.length} ${plural(slots.length, "вариант", "варианта", "вариантов")}` : "напишите в чат, когда удобно, — например «чт после 19»"],
       [st > 0, "Откуда едут", st ? `${st} из ${act.length}` : "напишите в чат, с какого метро удобно ехать"],
-      [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && bare(FORMATS[place.format]), place.vibe && bare(VIBES[place.vibe])].filter(Boolean).join(" · ") : (bud?.v2 ? "кнопка «⭐ Формат»" : "кнопка «🎯 Формат и бюджет»")],
+      bud?.v2 ? [!!place.goal, "Цель встречи", place.goal ? GOALS[place.goal]?.label ?? "" : "кнопка «⭐ Цель встречи» — подберу места под неё"]
+      : [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && bare(FORMATS[place.format]), place.vibe && bare(VIBES[place.vibe])].filter(Boolean).join(" · ") : "кнопка «🎯 Формат и бюджет»"],
       bud?.v2 ? (bud.work ? null
         : [bud.any, "Бюджет", bud.any ? "учтён в подборке, суммы видит только бот" : "каждый может тихо отметить свой — кнопка «✏️ Бюджет»"])
       : [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
@@ -742,8 +758,8 @@ export class Bot {
     const next = !act.length ? "отметьтесь в опросе «Кто идёт?»"
       : !slots.length ? "напишите в чат, когда можете, и нажмите «🔄 Обновить»"
       : !st && !(place.mentioned ?? []).length ? "напишите в чат, с какого метро удобно, и нажмите «🔄 Обновить» — подберу места посередине"
-      : bud?.v2 ? (!place.format && !bud.work && !bud.any ? "уточните формат и бюджет — «⭐ Формат» и «✏️ Бюджет», или сразу голосуйте"
-        : !place.format ? "уточните формат — «⭐ Формат», или сразу голосуйте" : both < act.length ? "проголосуйте за время и место кнопками ниже" : "всё готово — назначаю встречу")
+      : bud?.v2 ? (!place.goal && !bud.work && !bud.any ? "выберите цель встречи и бюджет — «⭐ Цель встречи» и «✏️ Бюджет», или сразу голосуйте"
+        : !place.goal ? "выберите цель встречи — «⭐ Цель встречи», или сразу голосуйте" : both < act.length ? "проголосуйте за время и место кнопками ниже" : "всё готово — назначаю встречу")
       : !place.format && !place.price ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
       : both < act.length ? "проголосуйте за время и место кнопками ниже"
       : "всё готово — назначаю встречу";
@@ -763,7 +779,7 @@ export class Bot {
       const has = Object.keys(place.stations ?? {}).length || place.mentioned?.length;
       void has;
       if ((await this.priceRule(r.id, place)).v2) {
-        rows.push([[`📍 Места`, `vc:${r.id}:0`], ["⭐ Формат", `pd:${r.id}`]]);
+        rows.push([[`📍 Места`, `vc:${r.id}:0`], ["⭐ Цель встречи", `pd:${r.id}`]]);
         // если платит организатор — в группе про деньги ничего нет
         rows.push(place.payer === "org" ? [[`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]
           : [["✏️ Бюджет", `bm:${r.id}`], [`🤝 Место решим сами${n(vpl.get("none"))}`, `pn:${r.id}`]]);
@@ -825,9 +841,10 @@ export class Bot {
       (km != null && place.center ? ` · <i>~${String(km).replace(".", ",")} км от центра встречи</i>` : "") + `\n` +
       (by ? `💬 <i>Предложил(а) в чате: ${esc(by)}</i>\n` : "") +
       (voters.length ? `✅ <b>За это место · ${voters.length}</b> — ${voters.map(esc).join(", ")}\n` : "") +
-      (rule.v2 && place.payer !== "org" ? `💰 ${v.avg_check ? `Средний чек ${esc(v.avg_check)} <i>— ориентир по Яндекс Картам</i>` : "<i>Средний чек неизвестен</i>"}${v.ya_rating ? ` · Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
+      // после доработки: чек — коротко, «~» значит «примерно»; число отзывов не показываем, чтобы новые места не проигрывали
+      (rule.v2 && place.payer !== "org" ? `💰 ${v.avg_check ? `Средний чек ~${esc(String(v.avg_check).replace(/^~\s*/, ""))}` : "<i>Средний чек неизвестен</i>"}${v.ya_rating ? ` · ⭐ ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")} на Картах` : ""}\n` : "") +
       // платит организатор — гости не видят ни лимита, ни чеков, только рейтинг
-      (rule.v2 && place.payer === "org" && v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}\n` : "") +
+      (rule.v2 && place.payer === "org" && v.ya_rating ? `⭐ ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")} на Картах\n` : "") +
       (!rule.v2 && (v.avg_check || v.ya_rating) ? `${v.avg_check ? `💰 ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " · " : ""}${v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
       (rt?.n ? `⭐ <b>${String(rt.place).replace(".", ",")}</b> из 5 · ${rt.n} ${plural(rt.n, "оценка", "оценки", "оценок")} наших пользователей${rt.vibe ? ` · атмосфера ${String(rt.vibe).replace(".", ",")}` : ""}\n` : "") +
       (v.moderation === "watch" ? `⚠️ <i>На проверке: были жалобы от пользователей</i>\n` : "") +
@@ -1080,11 +1097,23 @@ export class Bot {
         const place = r.place ?? {};
         const v2 = (await this.priceRule(r.id, place)).v2;
         return this.sendTemp(chatId, r.id,
-          (v2 ? `⭐ <b>Формат и атмосфера</b>\n` : `🎯 <b>Формат, атмосфера и бюджет</b>\n`) +
-          `<i>Отметьте кнопками, что вам ближе — сводка обновится сразу.</i>\n\n` +
+          (v2 ? `⭐ <b>Зачем собираемся?</b>\n<i>Подберу места под цель: для ноутбуков — кофейни потише, потусоваться — бары пошумнее. Выберите одно — сводка обновится сразу.</i>\n\n`
+            : `🎯 <b>Формат, атмосфера и бюджет</b>\n<i>Отметьте кнопками, что вам ближе — сводка обновится сразу.</i>\n\n`) +
           `📍 <b>Откуда едете?</b> Напишите в чат, с какого метро удобно, например «я с Курской». Затем «🔄 Обновить сводку» — подберу места посередине.` +
           (v2 ? "" : `\n\n💰 Бюджет на человека: 💸 ${PRICE_HINT[1]} · 💰 ${PRICE_HINT[2]} · 💎 ${PRICE_HINT[3]}`),
           this.formatKb(r.id, place, v2));
+      }
+      case "pg": { // цель встречи: задаёт тип мест, формат и настрой подборки
+        if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?»", true);
+        const place = r.place ?? {};
+        const g = GOALS[b];
+        if (!g || place.goal === b) { delete place.goal; place.format = null; place.vibe = null; place.kind = null; }
+        else { place.goal = b; place.format = g.format; place.vibe = g.vibe; place.kind = g.kind; }
+        place.limit = 12;
+        await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${r.id}`;
+        await this.setMarkup(chatId, msgId, this.formatKb(r.id, place, true));
+        await this.answer(cb.id, place.goal ? `Цель: ${g.label}` : undefined);
+        return this.renderSummary(r.id);
       }
       case "pf": case "pv": {
         if (!isMember) return this.answer(cb.id, "Сначала отметьтесь в опросе «Кто идёт?»", true);
@@ -1422,8 +1451,12 @@ export class Bot {
     ]);
   }
 
-  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null }, v2 = false) {
+  formatKb(roundId: string, place: { format?: string; vibe?: string; price?: number | null; goal?: string }, v2 = false) {
     const mark = (on: boolean, t: string) => (on ? "✓ " : "") + t;
+    if (v2) return this.kb([
+      ...Object.entries(GOALS).map(([k, g]) => [[mark(place.goal === k, g.label), `pg:${roundId}:${k}`]] as [string, string][]),
+      [["🔄 Обновить сводку", `co:${roundId}`], ["📍 Смотреть места", `vc:${roundId}:0`]],
+    ]);
     const bare = (t: string) => v2 ? t.replace(/^\S+\s+/, "") : t; // в новой версии — без эмодзи не из набора
     return this.kb([
       ...(v2 ? [[["— формат —", "noop"]] as [string, string][]] : []),
@@ -1506,7 +1539,7 @@ export class Bot {
     if (place.payer === "org" || !/^\d+$/.test(String(place.chosen ?? "")) || !(await this.priceRule(r.id, place)).v2) return "";
     const [v] = await this.sql`select avg_check, maps_url from venues where id = ${Number(place.chosen)}`;
     if (!v?.avg_check) return "";
-    return `💰 Средний чек ${esc(v.avg_check)} <i>— ориентир по Яндекс Картам</i>${/\/maps\/org\//.test(v.maps_url ?? "") ? ` · <a href="${esc(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">меню</a>` : ""}\n`;
+    return `💰 Средний чек ~${esc(String(v.avg_check).replace(/^~\s*/, ""))}${/\/maps\/org\//.test(v.maps_url ?? "") ? ` · <a href="${esc(String(v.maps_url).split("?")[0].replace(/\/?$/, "/"))}menu/">меню</a>` : ""}\n`;
   }
   // deno-lint-ignore no-explicit-any
   cardKb(r: any) {

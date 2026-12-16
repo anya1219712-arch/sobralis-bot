@@ -25,6 +25,14 @@ export function priceLevel(avg?: string | null): number | null {
 
 export const FORMATS: Record<string, string> = { work: "💼 Рабочая", friends: "🥂 Дружеская", party: "🎉 Тусовка" };
 export const VIBES: Record<string, string> = { quiet: "🤫 Тихо", cozy: "🛋 Уютно", trendy: "✨ Модно, новое", loud: "🔊 Шумно, весело" };
+/** Цель встречи (версия после доработки): вместо «формата» и «атмосферы» — зачем собираемся; задаёт тип мест и настрой подборки */
+export const GOALS: Record<string, { label: string; format: string; kind: string | null; vibe: string | null }> = {
+  laptops: { label: "Поработать с ноутбуками", format: "work", kind: "coffee", vibe: "quiet" },
+  meeting: { label: "Деловая встреча", format: "work", kind: null, vibe: "quiet" },
+  dinner: { label: "Поужинать и поговорить", format: "friends", kind: "restaurant", vibe: "cozy" },
+  drinks: { label: "Посидеть в баре", format: "friends", kind: "bar", vibe: null },
+  party: { label: "Потанцевать, потусоваться", format: "party", kind: "bar", vibe: "loud" },
+};
 
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е").replace(/[«»"'.,!?()]/g, " ").replace(/-/g, " ").replace(/\s+/g, " ").trim();
 /** Основа слова: «Курская» → «курск», чтобы ловить «от Курской», «на Курскую» */
