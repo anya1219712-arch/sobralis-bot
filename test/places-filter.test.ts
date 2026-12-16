@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+// Выполняем фактический script страницы. DOM-заглушка нужна только для кнопок и текста.
+const source=readFileSync(new URL('../docs/places.html',import.meta.url),'utf8').match(/<script>([\s\S]*?)<\/script>/)![1];
+const rows=[
+ {name:'Вилла Паста',kind:'restaurant',price_level:3,menu_info:{cuisine_keys:['italian','european'],label:'Кухня',cuisine:'итальянская и европейская',highlights:'паста, пицца',url:'https://villa-pasta.ru/menu'}},
+ {name:'Джонджоли',kind:'restaurant',price_level:1,menu_info:{cuisine_keys:['georgian'],label:'Кухня',cuisine:'грузинская',highlights:'хинкали, хачапури',url:'https://ch1ef.ru/restaurants'}},
+ {name:'Ресторан без данных',kind:'restaurant',price_level:1},
+ {name:'Surf Coffee',kind:'coffee',price_level:1,menu_info:{cuisine_keys:[],label:'Специализация',cuisine:'кофе',highlights:'напитки',url:'https://surfmenu.ru/'}},
+ {name:'Дринкит',kind:'coffee',price_level:1},
+ {name:'Casa Agave',kind:'bar',price_level:2,menu_info:{cuisine_keys:['mexican'],label:'Кухня',cuisine:'мексиканская',highlights:'тако, начос',url:'https://casa-agave.ru/menu/'}}
+].map((v,i)=>({...v,id:i+1,rating_n:0,ya_reviews:0,metro:'Тест',origin:'yandex'}));
+function page(search=''){
+ const els=new Map<string,any>();
+ const el=(id:string)=>{if(!els.has(id))els.set(id,{innerHTML:'',textContent:'',hidden:true,querySelectorAll(){return this.buttons=this.innerHTML.includes('<button')?[...this.innerHTML.matchAll(/data-k="([^"]*)"/g)].map((m:any)=>({dataset:{k:m[1]},onclick:null})):[];}});return els.get(id);};
+ const ctx=vm.createContext({document:{getElementById:el},location:{search},URLSearchParams,fetch:()=>Promise.resolve({json:()=>Promise.resolve(rows)}),console});
+ vm.runInContext(source,ctx);return {el,ctx,choose(id:string,key:string){const b=el(id).buttons.find((b:any)=>b.dataset.k===key);assert.ok(b,`Missing ${id}:${key}`);b.onclick();}};
+}
+const flush=()=>new Promise(r=>setImmediate(r));
+let n=0;function check(name:string,fn:()=>void){fn();n++;console.log('✅ страница: '+name);}
+const p=page();await flush();
+check('в общей выдаче кухни скрыты',()=>assert.ok(p.el('cuisine-filter').hidden));
+p.choose('kinds','coffee');
+check('Surf и Дринкит без фильтра кухни',()=>{assert.ok(p.el('cuisine-filter').hidden);assert.match(p.el('grid').innerHTML,/Surf Coffee/);assert.match(p.el('grid').innerHTML,/Дринкит/);});
+p.choose('kinds','restaurant');
+check('рестораны показывают только известные кухни',()=>{assert.equal(p.el('cuisine-filter').hidden,false);assert.match(p.el('cuisines').innerHTML,/Итальянская/);assert.doesNotMatch(p.el('cuisines').innerHTML,/Мексиканская/);});
+p.choose('cuisines','italian');
+check('выбранная кухня исключает неизвестные рестораны',()=>{assert.match(p.el('grid').innerHTML,/Вилла Паста/);assert.doesNotMatch(p.el('grid').innerHTML,/Джонджоли|Ресторан без данных|Surf/);});
+p.choose('prices','1');
+check('пустая комбинация сохраняет доступный сброс',()=>{assert.match(p.el('grid').innerHTML,/не нашлось/);assert.equal(p.el('cuisine-filter').hidden,false);assert.ok(p.el('cuisines').buttons.some((b:any)=>b.dataset.k===''));});
+p.choose('cuisines','');
+check('сброс восстанавливает прежние места',()=>assert.match(p.el('grid').innerHTML,/Ресторан без данных/));
+p.choose('kinds','coffee');
+check('смена типа скрывает кухню и восстанавливает кофе',()=>{assert.ok(p.el('cuisine-filter').hidden);assert.match(p.el('grid').innerHTML,/Surf Coffee/);});
+const linked=page('?kind=restaurant&cuisine=italian');await flush();
+check('ссылка из бота сохраняет кухню',()=>{assert.match(linked.el('grid').innerHTML,/Вилла Паста/);assert.doesNotMatch(linked.el('grid').innerHTML,/Джонджоли/);});
+const stale=page('?kind=coffee&cuisine=italian');await flush();
+check('старая ссылка с кухней не скрывает кофейни',()=>{assert.ok(stale.el('cuisine-filter').hidden);assert.match(stale.el('grid').innerHTML,/Дринкит/);});
+const invalid=page('?kind=restaurant&cuisine=constructor');await flush();
+check('неверный параметр не ломает выдачу',()=>assert.match(invalid.el('grid').innerHTML,/Ресторан без данных/));
+console.log(`${n} проверок фильтра страницы: успешно`);

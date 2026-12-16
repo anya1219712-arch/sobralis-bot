@@ -49,7 +49,7 @@ export async function runCuisineFilterChecks(sql:any,bot:Bot,out:any[],check:(na
   await press('ca:italian');
   const changed=await state();
   check('кухня: подтверждение обновляет опрос на нужные места',changed.place.ppoll.id!==oldPoll&&changed.place.ppoll.opts.includes(String(italian))&&!changed.place.ppoll.opts.includes(String(unknown)));
-  check('кухня: время и его голоса сохраняются при обновлении',JSON.stringify(changed.picked_slot)===JSON.stringify(slot)&&(await sql`select 1 from votes where round_id=${r.id} and kind='time' and option='saved-time'`).length===1);
+  check('кухня: время и его голоса сохраняются при обновлении',changed.picked_slot.start===slot.start&&changed.picked_slot.end===slot.end&&changed.picked_slot.dow===slot.dow&&(await sql`select 1 from votes where round_id=${r.id} and kind='time' and option='saved-time'`).length===1);
   check('кухня: голос за место сброшен после предупреждения',(await sql`select 1 from votes where round_id=${r.id} and kind='place'`).length===0);
   const chosen=changed.place.ppoll.id;await press('cu:italian');
   check('кухня: повтор той же кухни не создаёт новый опрос',(await state()).place.ppoll.id===chosen);
