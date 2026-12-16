@@ -54,6 +54,7 @@ await sql`update chats set budget_v2 = false where id = ${G.id}`;
 check("/plan присылает опрос «Кто идёт?» (не анонимный) и закрепляет плашку",
   /Кто идёт на «Обсуждаем дз»/.test(poll.question) && poll.is_anonymous === false && poll.options.length === 3 &&
   out.some((o) => o.method === "pinChatMessage") && /отметился/.test(plain(last().text)), { poll, last: last()?.text });
+check("правка по тестам: до голосов плашка просит отметиться — «Шаг 1 из 3 · кто идёт»", /Шаг 1 из 3/.test(plain(last().text)), last()?.text);
 check("число участников чата записано для метрики", r1.members_count === 5);
 
 // 2. Голоса
@@ -65,6 +66,8 @@ const pl = last("editMessageText");
 check("плашка обновляется по голосам: идут / думают / не смогут", /Идут · Anna, TV/.test(plain(pl.text)) && /Думают · Алина/.test(plain(pl.text)) && /Не смогут · Чужой/.test(plain(pl.text)), pl?.text);
 await vote(U.ali, r1.poll_id, []); await vote(U.ali, r1.poll_id, [1]);
 check("отменённый и повторный голос учитываются", (await sql`select count(*)::int n from participants`)[0].n === 4);
+check("правка по тестам: плашка сразу говорит, что сейчас шаг «время», и даёт кнопку «Собрать варианты»",
+  /Шаг 2 из 3 · время/.test(plain(pl.text)) && /Место пока не выбираем/.test(plain(pl.text)) && pl.reply_markup?.inline_keyboard.flat().some((b: any) => b.callback_data === `co:${r1.id}`), pl);
 
 // 3. Обсуждение — бот молчит
 const before = out.length;
@@ -82,7 +85,12 @@ check("переписка сохраняется только на время п
 await say(U.tai, "@sobralis_meet_bot собери");
 const sum1 = last(); const sum1Id = mid;
 const s1 = plain(sum1.text);
-check("«@бот собери» присылает одну сводку", /сводка/.test(s1) && out.length - before === 1, out.slice(before));
+check("«@бот собери» присылает одну сводку", /сводка/.test(s1) && out.slice(before).filter((o) => o.method === "sendMessage").length === 1, out.slice(before));
+{
+  const pinEd = out.slice(before).find((o) => o.method === "editMessageText");
+  check("правка по тестам: плашка показывает текущий шаг — после сводки «Шаг 3 из 3 · голосуем» и кнопку «Показать сводку»",
+    /Шаг 3 из 3/.test(plain(pinEd?.text)) && pinEd.reply_markup.inline_keyboard.flat().some((b: any) => String(b.callback_data).startsWith("sv:")), pinEd);
+}
 check("в сводке участники", /Идут · Anna, TV/.test(s1) && /Участники/.test(s1));
 check("лучшее время учитывает обоих: Чт с 19:00 подходит Anna и TV", /⭐ Чт 10 дек, 19:00–20:30 — могут 2 из 3/.test(s1), s1);
 check("фраза про дедлайн и «до 19 у компа» не попала в расчёт времени",
@@ -423,7 +431,19 @@ globalThis.fetch = realFetch;
     capIds.length > 0 && capIds.every((id: number) => pl.get(id) == null || pl.get(id) <= 1) &&
     (firstUnknown < 0 || capIds.slice(firstUnknown).every((id: number) => pl.get(id) == null)) && /📍/.test(car.text ?? ""), { n: capIds.length, car: car?.text?.slice(0, 200) });
   check("правка по интервью: из подборки мест можно вернуться к сводке", car.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `sv:${rb.id}`));
-  check("бюджет: в карточке места — средний чек с пометкой «ориентир»", /Средний чек .*ориентир по Яндекс Картам|Средний чек неизвестен/.test(plain(car.text)), car.text);
+  check("бюджет: в карточке места — средний чек коротко, «~» как ориентир; без числа отзывов", /Средний чек ~|Средний чек неизвестен/.test(plain(car.text)) && !/\(\d+\)/.test(plain(car.text).split("\n").find((l: string) => /Средний чек/.test(l)) ?? ""), car.text);
+  // цель встречи вместо «формата и атмосферы»
+  await press2(U.tai, `pd:${rb.id}`);
+  const gm = last();
+  check("правка по тестам: меню «Зачем собираемся?» — цели встречи вместо формата и атмосферы",
+    /Зачем собираемся/.test(plain(gm.text)) && gm.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `pg:${rb.id}:laptops`) &&
+    !gm.reply_markup.inline_keyboard.flat().some((b: any) => String(b.callback_data).startsWith("pv:")), gm.reply_markup);
+  await press2(U.tai, `pg:${rb.id}:laptops`, 4242);
+  const pg = (await sql`select place from rounds where id = ${rb.id}`)[0].place;
+  check("правка по тестам: «Поработать с ноутбуками» — кофейни, рабочий формат, потише; в сводке — цель",
+    pg.goal === "laptops" && pg.kind === "coffee" && pg.format === "work" && pg.vibe === "quiet" && /Цель встречи — Поработать с ноутбуками/.test(plain(await bot.summaryText(rb.id))), pg);
+  await press2(U.tai, `pg:${rb.id}:laptops`, 4242);
+  check("правка по тестам: повторное нажатие снимает цель", !(await sql`select place from rounds where id = ${rb.id}`)[0].place.goal);
   await press2(U.ann, `bq:${rb.id}:2`);
   await press2(U.tai, `bq:${rb.id}:0`);
   check("бюджет: разные пределы и смена своего бюджета — учитывается самый осторожный из актуальных, ответы не перезаписывают друг друга",
