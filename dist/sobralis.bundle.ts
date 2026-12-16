@@ -1296,6 +1296,7 @@ ${this.peopleLine(ps)}
     for (const l of log2) for (const v of all) if (v.name.length >= 4 && l.text.toLowerCase().includes(v.name.toLowerCase())) venues.push({ name: v.name, by: l.name });
     return { people, evidence, stations, venues, format: null, vibe: null, via: "text" };
   }
+  /** Сводка: путь (пройденные шаги зачёркнуты) → участники → время → место; служебное — в свёрнутой цитате */
   async summaryText(roundId) {
     const { r, m } = await this.roundCtx(roundId);
     const an = await this.session(`an:${r.id}`) ?? {};
@@ -1305,14 +1306,16 @@ ${this.peopleLine(ps)}
     const names = new Map(ps.map((p) => [p.user_id, p.name]));
     const vs = await this.votes(r.id);
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
+    const collecting = r.status === "collecting";
+    const bud = await this.budgetInfo(r);
     let t = `\u{1F4CB} <b>\xAB${esc(m.title)}\xBB \xB7 \u0441\u0432\u043E\u0434\u043A\u0430</b>
 
 `;
-    if (r.status === "collecting") t += this.checklist(ps, slots, place, vs, await this.budgetInfo(r)) + "\n\n";
+    if (collecting) t += this.checklist(ps, slots, place, vs, bud) + "\n\n";
     t += `\u{1F465} <b>\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438</b>
 ${this.peopleLine(ps)}
 `;
-    if (an.noData?.length) t += `<i>\u041D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445 \u043F\u043E \u0432\u0440\u0435\u043C\u0435\u043D\u0438: ${an.noData.map(esc).join(", ")}. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
+    if (an.noData?.length) t += `<i>\u041F\u043E\u043A\u0430 \u043D\u0435 \u043D\u0430\u043F\u0438\u0441\u0430\u043B\u0438, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0433\u0443\u0442: ${an.noData.map(esc).join(", ")}.</i>
 `;
     if (an.noneWeek?.length) t += `<i>\u041D\u0430 \u044D\u0442\u043E\u0439 \u043D\u0435\u0434\u0435\u043B\u0435 \u043D\u0435 \u0441\u043C\u043E\u0433\u0443\u0442: ${an.noneWeek.map(esc).join(", ")}.</i>
 `;
@@ -1321,12 +1324,13 @@ ${this.peopleLine(ps)}
 `;
     if (r.picked_slot) t += `\u2705 <b>${slotText(ws(r), r.picked_slot, true)}</b>
 `;
-    else if (!slots.length) t += `<i>\u041F\u043E\u043A\u0430 \u043C\u0430\u043B\u043E \u0434\u0430\u043D\u043D\u044B\u0445. \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440, \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB, \u2014 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 /collect.</i>
+    else if (!slots.length) t += `<i>\u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432</i>
 `;
     else t += slots.map((s, i) => {
       const who = s.who.length === s.total ? "<i>\u043C\u043E\u0433\u0443\u0442 \u0432\u0441\u0435</i>" : `<i>\u043C\u043E\u0433\u0443\u0442 ${s.who.length} \u0438\u0437 ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
       const v = vt.get(slotKey(s)) ?? [];
-      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)} \u2014 ${who}` + (v.length ? `
+      return `${["\u2B50", "2\uFE0F\u20E3", "3\uFE0F\u20E3"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)}
+      ${who}` + (v.length ? `
       \u2705 <b>${v.length}</b> \xB7 ${v.map(esc).join(", ")}` : "");
     }).join("\n\n") + "\n";
     t += `
@@ -1341,43 +1345,46 @@ ${this.peopleLine(ps)}
     else {
       if (place.center) t += `\u0423\u0434\u043E\u0431\u043D\u0435\u0435 \u0432\u0441\u0435\u0433\u043E \u2014 \u043E\u043A\u043E\u043B\u043E <b>\u043C. ${esc(place.center)}</b>
 `;
-      const det = [];
-      if (st.length) det.push(`<b>\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442</b>
-${st.map((x) => `${esc(x.name)} \u2014 ${esc(x.station)}`).join("\n")}`);
-      if (place.mentioned?.length) det.push(`<b>\u041F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438</b>
-${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`).join("\n")}`);
-      if (place.goal && GOALS[place.goal]) det.push(`<b>\u0426\u0435\u043B\u044C</b> \xB7 ${GOALS[place.goal].label}`);
-      else if (place.format || place.vibe || place.price) det.push(`<b>\u0424\u043E\u0440\u043C\u0430\u0442</b> \xB7 ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" \xB7 ")}`);
-      if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>
+      if (place.goal && GOALS[place.goal]) t += `\u0426\u0435\u043B\u044C \xB7 ${GOALS[place.goal].label}
 `;
-      if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>\u041C\u0435\u0441\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443 \xAB\u{1F4CD} \u041C\u0435\u0441\u0442\u0430\xBB.</i>
-`;
-      if (!place.mentioned?.length) t += `<i>\u0415\u0441\u0442\u044C \u0441\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E \u043D\u0430 \u043F\u0440\u0438\u043C\u0435\u0442\u0435? \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0432 \u0447\u0430\u0442 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u2014 \u043F\u043E\u0441\u0442\u0430\u0432\u043B\u044E \u0435\u0433\u043E \u043F\u0435\u0440\u0432\u044B\u043C \u0432 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0435.</i>
-`;
-      if (place.own) t += `\u270F\uFE0F <b>\u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E</b> \xB7 ${esc(place.own)}${place.own_by ? ` <i>\u2014 ${esc(place.own_by)}</i>` : ""}
+      if (place.own) t += `
+\u270F\uFE0F <b>\u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E</b> \xB7 ${esc(place.own)}${place.own_by ? ` <i>\u2014 ${esc(place.own_by)}</i>` : ""}
 `;
       if (vpl.size) {
         const ids = [...vpl.keys()].filter((k) => k !== "none").map(Number);
         const vn = ids.length ? await this.sql`select id, name from venues where id in ${this.sql(ids)}` : [];
-        t += [...vpl.entries()].sort((a, b) => b[1].length - a[1].length).map(([k, who]) => `\u2705 <b>${k === "none" ? "\u0420\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438" : esc(vn.find((x) => String(x.id) === k)?.name ?? "\u043C\u0435\u0441\u0442\u043E")}</b> \xB7 ${who.length} \u2014 ${who.map(esc).join(", ")}`).join("\n\n") + "\n";
-      }
-    }
-    if (r.status === "collecting" && slots.length) {
-      const st2 = await this.voteState(r.id);
-      t += `
-<i>\u0413\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u043D\u0438\u0436\u0435 \u2014 \u043C\u043E\u0436\u043D\u043E \u0437\u0430 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432. \u041F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438: ${st2.votedBoth} \u0438\u0437 ${st2.active}. \u041D\u0430\u0437\u043D\u0430\u0447\u0443 \u0432\u0441\u0442\u0440\u0435\u0447\u0443, \u043A\u043E\u0433\u0434\u0430 \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u044E\u0442 \u0432\u0441\u0435${st2.canFix ? " \u2014 \u0438\u043B\u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C\xBB" : ""}.</i>
+        t += "\n" + [...vpl.entries()].sort((a, b) => b[1].length - a[1].length).map(([k, who]) => `\u2705 <b>${k === "none" ? "\u0420\u0435\u0448\u0438\u043C \u0441\u0430\u043C\u0438" : esc(vn.find((x) => String(x.id) === k)?.name ?? "\u043C\u0435\u0441\u0442\u043E")}</b> \xB7 ${who.length} \u2014 ${who.map(esc).join(", ")}`).join("\n\n") + "\n";
+      } else if (!place.center) t += `<i>\u043F\u043E\u043A\u0430 \u043D\u0435 \u0432\u044B\u0431\u0440\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \xAB\u{1F4CD} \u041C\u0435\u0441\u0442\u0430\xBB</i>
 `;
+    }
+    const det = [];
+    if (collecting && !place.chosen) {
+      if (st.length) det.push(`<b>\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442</b>
+${st.map((x) => `${esc(x.name)} \u2014 ${esc(x.station)}`).join("\n")}`);
+      if (place.mentioned?.length) det.push(`<b>\u041F\u0440\u0435\u0434\u043B\u0430\u0433\u0430\u043B\u0438 \u0432 \u0447\u0430\u0442\u0435</b>
+${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`).join("\n")}`);
+      if (!bud.v2 && (place.format || place.vibe || place.price)) det.push(`<b>\u0424\u043E\u0440\u043C\u0430\u0442</b> \xB7 ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" \xB7 ")}`);
+      if (!place.mentioned?.length) det.push(`<b>\u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E</b>
+\u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0432 \u0447\u0430\u0442 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u2014 \u043F\u043E\u0441\u0442\u0430\u0432\u043B\u044E \u0435\u0433\u043E \u043F\u0435\u0440\u0432\u044B\u043C \u0432 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0435.`);
+    }
+    if (collecting && slots.length) {
+      const st2 = await this.voteState(r.id);
+      det.push(`<b>\u041A\u0430\u043A \u0433\u043E\u043B\u043E\u0441\u0443\u0435\u043C</b>
+\u041C\u043E\u0436\u043D\u043E \u0437\u0430 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432. \u041F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438: ${st2.votedBoth} \u0438\u0437 ${st2.active}. \u041D\u0430\u0437\u043D\u0430\u0447\u0443 \u0432\u0441\u0442\u0440\u0435\u0447\u0443, \u043A\u043E\u0433\u0434\u0430 \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u044E\u0442 \u0432\u0441\u0435${st2.canFix ? " \u2014 \u0438\u043B\u0438 \u043F\u043E \u0431\u043E\u043B\u044C\u0448\u0438\u043D\u0441\u0442\u0432\u0443 \u043A\u043D\u043E\u043F\u043A\u043E\u0439 \xAB\u041D\u0430\u0437\u043D\u0430\u0447\u0438\u0442\u044C \u043F\u043E \u0433\u043E\u043B\u043E\u0441\u0430\u043C\xBB" : ""}.`);
       if (this.env.google) {
         const cal = await this.sql`select name from calendar_events where round_id = ${r.id} order by created_at`;
-        if (cal.length) t += `\u{1F4C5} <i>\u041F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E \u0432 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u0435 \u0443: ${cal.map((x) => esc(x.name)).join(", ")}. \u041F\u043E\u0441\u043B\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0438\u044F \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0432 \u0438\u0442\u043E\u0433\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435 \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F.</i>
-`;
+        if (cal.length) det.push(`<b>Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C</b>
+\u041F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E \u0443: ${cal.map((x) => esc(x.name)).join(", ")}. \u041F\u043E\u0441\u043B\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0438\u044F \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0432 \u0438\u0442\u043E\u0433\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435 \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F.`);
       }
     }
-    if (an.via === "llm") t += `
-<i>\u0421\u043E\u0431\u0440\u0430\u043D\u043E \u0441 \u043F\u043E\u043C\u043E\u0449\u044C\u044E \u0418\u0418 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0434\u0435\u0442\u0430\u043B\u0438.</i>`;
+    if (an.via === "llm") det.push(`<i>\u0421\u043E\u0431\u0440\u0430\u043D\u043E \u0441 \u043F\u043E\u043C\u043E\u0449\u044C\u044E \u0418\u0418 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0434\u0435\u0442\u0430\u043B\u0438.</i>`);
+    if (det.length) t += `
+<blockquote expandable><b>\u041F\u043E\u0434\u0440\u043E\u0431\u043D\u0435\u0435</b>
+
+${det.join("\n\n")}</blockquote>`;
     return t;
   }
-  /** Чек-лист договорённости и подсказка, что сделать дальше — чтобы не помнить команды. */
+  /** Путь договорённости: пройденные шаги зачёркнуты, текущий — со стрелкой и подсказкой, что сделать */
   // deno-lint-ignore no-explicit-any
   checklist(ps, slots, place, vs, bud) {
     const act = ps.filter((p) => p.status !== "no");
@@ -1385,20 +1392,18 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
     const votedT = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
     const votedP = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
     const both = act.filter((p) => votedT.has(p.user_id) && votedP.has(p.user_id)).length;
-    const bare = (t) => bud?.v2 ? t.replace(/^\S+\s+/, "") : t;
-    const items = [
-      [act.length > 0, "\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438", act.length ? `${act.length} \u0432 \u043E\u043F\u0440\u043E\u0441\u0435` : "\u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u0432\u044B\u0448\u0435"],
-      [slots.length > 0, "\u0414\u0430\u0442\u0430 \u0438 \u0432\u0440\u0435\u043C\u044F", slots.length ? `${slots.length} ${plural(slots.length, "\u0432\u0430\u0440\u0438\u0430\u043D\u0442", "\u0432\u0430\u0440\u0438\u0430\u043D\u0442\u0430", "\u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432")}` : "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E, \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB"],
-      [st > 0, "\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442", st ? `${st} \u0438\u0437 ${act.length}` : "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E \u0435\u0445\u0430\u0442\u044C"],
-      bud?.v2 ? [!!place.goal, "\u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438", place.goal ? GOALS[place.goal]?.label ?? "" : "\u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438\xBB \u2014 \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430 \u043F\u043E\u0434 \u043D\u0435\u0451"] : [!!(place.format || place.vibe), "\u0424\u043E\u0440\u043C\u0430\u0442", place.format || place.vibe ? [place.format && bare(FORMATS[place.format]), place.vibe && bare(VIBES[place.vibe])].filter(Boolean).join(" \xB7 ") : "\u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB"],
-      bud?.v2 ? bud.work ? null : [bud.any, "\u0411\u044E\u0434\u0436\u0435\u0442", bud.any ? "\u0443\u0447\u0442\u0451\u043D \u0432 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0435, \u0441\u0443\u043C\u043C\u044B \u0432\u0438\u0434\u0438\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0431\u043E\u0442" : "\u043A\u0430\u0436\u0434\u044B\u0439 \u043C\u043E\u0436\u0435\u0442 \u0442\u0438\u0445\u043E \u043E\u0442\u043C\u0435\u0442\u0438\u0442\u044C \u0441\u0432\u043E\u0439 \u2014 \u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u270F\uFE0F \u0411\u044E\u0434\u0436\u0435\u0442\xBB"] : [!!place.price, "\u0411\u044E\u0434\u0436\u0435\u0442", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "\u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB"],
-      [act.length > 0 && both === act.length, "\u0413\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0435", `${both} \u0438\u0437 ${act.length} \u0437\u0430 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E`]
-    ].filter((x) => !!x);
-    const next = !act.length ? "\u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB" : !slots.length ? "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u043C\u043E\u0436\u0435\u0442\u0435, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB" : !st && !(place.mentioned ?? []).length ? "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u2014 \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430 \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435" : bud?.v2 ? !place.goal && !bud.work && !bud.any ? "\u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0446\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442 \u2014 \xAB\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438\xBB \u0438 \xAB\u270F\uFE0F \u0411\u044E\u0434\u0436\u0435\u0442\xBB, \u0438\u043B\u0438 \u0441\u0440\u0430\u0437\u0443 \u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435" : !place.goal ? "\u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0446\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438 \u2014 \xAB\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438\xBB, \u0438\u043B\u0438 \u0441\u0440\u0430\u0437\u0443 \u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435" : both < act.length ? "\u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0437\u0430 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u043D\u0438\u0436\u0435" : "\u0432\u0441\u0451 \u0433\u043E\u0442\u043E\u0432\u043E \u2014 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443" : !place.format && !place.price ? "\u0443\u0442\u043E\u0447\u043D\u0438\u0442\u0435 \u0444\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442 \u2014 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB, \u0438\u043B\u0438 \u0441\u0440\u0430\u0437\u0443 \u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435" : both < act.length ? "\u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u0443\u0439\u0442\u0435 \u0437\u0430 \u0432\u0440\u0435\u043C\u044F \u0438 \u043C\u0435\u0441\u0442\u043E \u043A\u043D\u043E\u043F\u043A\u0430\u043C\u0438 \u043D\u0438\u0436\u0435" : "\u0432\u0441\u0451 \u0433\u043E\u0442\u043E\u0432\u043E \u2014 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443";
-    return `<b>\u0427\u0435\u043A-\u043B\u0438\u0441\u0442</b>
-` + items.map(([ok, name, hint]) => `${ok ? "\u2705" : "\u25AB\uFE0F"} <b>${name}</b> \u2014 ${ok ? hint : `<i>${hint}</i>`}`).join("\n") + `
-
-\u27A1\uFE0F <b>\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0448\u0430\u0433:</b> ${next}`;
+    const steps = [
+      [act.length > 0, "\u041A\u0442\u043E \u0438\u0434\u0451\u0442", "\u043E\u0442\u043C\u0435\u0442\u044C\u0442\u0435\u0441\u044C \u0432 \u043E\u043F\u0440\u043E\u0441\u0435 \xAB\u041A\u0442\u043E \u0438\u0434\u0451\u0442?\xBB \u0432\u044B\u0448\u0435"],
+      [slots.length > 0, "\u0412\u0440\u0435\u043C\u044F", "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u043A\u043E\u0433\u0434\u0430 \u0443\u0434\u043E\u0431\u043D\u043E (\u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 \xAB\u0447\u0442 \u043F\u043E\u0441\u043B\u0435 19\xBB), \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB"],
+      [st > 0 || (place.mentioned ?? []).length > 0, "\u041E\u0442\u043A\u0443\u0434\u0430 \u0435\u0434\u0443\u0442", "\u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442, \u0441 \u043A\u0430\u043A\u043E\u0433\u043E \u043C\u0435\u0442\u0440\u043E \u0443\u0434\u043E\u0431\u043D\u043E, \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u2014 \u043F\u043E\u0434\u0431\u0435\u0440\u0443 \u043C\u0435\u0441\u0442\u0430 \u043F\u043E\u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435"],
+      [act.length > 0 && both === act.length, "\u0413\u043E\u043B\u043E\u0441\u0443\u0435\u043C", `\u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438 ${both} \u0438\u0437 ${act.length}, \u043A\u043D\u043E\u043F\u043A\u0438 \u043D\u0438\u0436\u0435`]
+    ];
+    const cur = steps.findIndex(([ok]) => !ok);
+    const lines = steps.map(([ok, name, hint], i) => ok ? `\u2705 <s>${name}</s>` : i === cur ? `\u27A1\uFE0F <b>${name}</b> \u2014 ${hint}` : `\u25AB\uFE0F ${name}`);
+    const opt = bud?.v2 ? !place.goal ? "\u043F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \xAB\u2B50 \u0426\u0435\u043B\u044C \u0432\u0441\u0442\u0440\u0435\u0447\u0438\xBB" + (bud.work ? "" : " \u0438 \xAB\u270F\uFE0F \u0411\u044E\u0434\u0436\u0435\u0442\xBB") : "" : !place.format && !place.price ? "\u043F\u043E \u0436\u0435\u043B\u0430\u043D\u0438\u044E \u2014 \xAB\u{1F3AF} \u0424\u043E\u0440\u043C\u0430\u0442 \u0438 \u0431\u044E\u0434\u0436\u0435\u0442\xBB" : "";
+    return `<blockquote>${lines.join("\n")}${opt ? `
+<i>${opt}</i>` : ""}</blockquote>` + (cur < 0 ? `
+\u2705 <b>\u0412\u0441\u0451 \u0433\u043E\u0442\u043E\u0432\u043E \u2014 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u044E \u0432\u0441\u0442\u0440\u0435\u0447\u0443</b>` : "");
   }
   async summaryKb(roundId) {
     const { r } = await this.roundCtx(roundId);
