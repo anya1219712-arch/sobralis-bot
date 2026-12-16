@@ -357,8 +357,13 @@ export function findSlots(people: Person[], duration: number, allowedDows: numbe
       if (who.length) cands.push({ dow, start, end, who, total });
     }
   }
-  // лучшие: больше людей → раньше по неделе → время ближе к 19:00
-  cands.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow) || Math.abs(x.start - 19 * 60) - Math.abs(y.start - 19 * 60));
+  // начало общего окна: на 30 минут раньше тот же состав уже не может («я с 10», «я с 11» → с 11:00, а не 11:30)
+  const key = (c: Slot) => `${c.dow}:${[...c.who].sort().join(",")}`;
+  const seen = new Set(cands.map((c) => `${key(c)}@${c.start}`));
+  const opens = (c: Slot) => !seen.has(`${key(c)}@${c.start - 30}`);
+  // лучшие: больше людей → раньше по неделе → начало общего окна → время ближе к 19:00
+  cands.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow) ||
+    Number(opens(y)) - Number(opens(x)) || Math.abs(x.start - 19 * 60) - Math.abs(y.start - 19 * 60));
   const out: Slot[] = [];
   for (const c of cands) {
     if (out.length >= limit) break;
@@ -368,6 +373,8 @@ export function findSlots(people: Person[], duration: number, allowedDows: numbe
   for (const c of cands) {
     if (out.length >= limit) break;
     if (out.some((o) => o.dow === c.dow && Math.abs(o.start - c.start) < duration)) continue;
+    // в тот же день не добавляем вариант, где может меньше людей, чем в уже предложенном — это сбивает с толку
+    if (out.some((o) => o.dow === c.dow && o.who.length > c.who.length)) continue;
     if (!out.includes(c)) out.push(c);
   }
   return out.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow));
