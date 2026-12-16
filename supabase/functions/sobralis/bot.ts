@@ -1237,10 +1237,13 @@ export class Bot {
   }
 
   async dietChoices(roundId: string, place: any): Promise<[DietKey,string,number][]> {
-    const ids = await this.candidates(roundId, { ...place, diet: null });
-    if (!ids.length) return [];
-    const rows = await this.sql`select * from venues where id in ${this.sql(ids)}`;
-    return (Object.entries(DIETS) as [DietKey,string][]).map(([key,title]) => [key,title,rows.filter((v: Venue)=>matchesDiet(v,key)).length] as [DietKey,string,number]).filter(x=>x[2]>0);
+    // Apply each diet before the candidate limit: suitable places may be outside the first 150 unfiltered results.
+    const choices: [DietKey,string,number][] = [];
+    for (const [key,title] of Object.entries(DIETS) as [DietKey,string][]) {
+      const ids = await this.candidates(roundId,{...place,diet:key});
+      if (ids.length) choices.push([key,title,ids.length]);
+    }
+    return choices;
   }
 
   async dietMenu(roundId: string, messageId: number | null) {
