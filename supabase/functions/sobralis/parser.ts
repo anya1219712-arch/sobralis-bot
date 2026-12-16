@@ -9,6 +9,7 @@ export interface Parsed {
   days: Availability; // только дни, о которых человек что-то сказал
   noneThisWeek?: boolean; // «на этой неделе не смогу»
   minus?: Availability;   // «в пт в 16–17 не могу» — вычесть из уже известного времени
+  timeOnly?: boolean;     // «с 14» без дня: время относится к дням, названным раньше
 }
 
 export const DAY_SHORT = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -270,7 +271,10 @@ export function parseAvailability(text: string, roundStartDow?: number, roundSta
 
   for (const d of Object.keys(days)) days[+d] = mergeIntervals(days[+d]);
   if (!Object.keys(days).length) return null;
-  return minus ? { days, minus } : { days };
+  const timeOnly = !!anyTimeWithoutDay && !exceptDays.length && Object.keys(days).length === 7 && !clauses.some((c) => parseDays(c, roundStartDow).length);
+  const res: Parsed = minus ? { days, minus } : { days };
+  if (timeOnly) res.timeOnly = true;
+  return res;
 }
 
 export function mergeIntervals(list: Interval[]): Interval[] {
@@ -395,6 +399,21 @@ export function isAdditive(text: string) {
  */
 export function mergeParsed(old: Parsed | null, neu: Parsed, additive: boolean): Parsed {
   if (!old || old.noneThisWeek || neu.noneThisWeek) return neu;
+  const allDay = (iv: Interval[]) => iv.length === 1 && iv[0][0] === DAY_START && iv[0][1] === DAY_END;
+  // «воскресенье» + потом «с 14» → воскресенье с 14
+  if (neu.timeOnly && !old.timeOnly) {
+    const t = Object.values(neu.days)[0] ?? [];
+    const days: Availability = {};
+    for (const [d, iv] of Object.entries(old.days)) days[+d] = iv.length && allDay(iv) ? t.map((x) => [x[0], x[1]] as Interval) : iv;
+    return { days };
+  }
+  // «с 14» + потом «в воскресенье» → воскресенье с 14
+  if (old.timeOnly && !neu.timeOnly) {
+    const t = Object.values(old.days)[0] ?? [];
+    const days: Availability = {};
+    for (const [d, iv] of Object.entries(neu.days)) days[+d] = iv.length && allDay(iv) ? t.map((x) => [x[0], x[1]] as Interval) : iv;
+    return { days };
+  }
   const days: Availability = {};
   for (const [d, iv] of Object.entries(old.days)) days[+d] = iv.map((x) => [x[0], x[1]] as Interval);
   for (const [d, iv] of Object.entries(neu.days)) {
@@ -410,7 +429,9 @@ export function mergeParsed(old: Parsed | null, neu: Parsed, additive: boolean):
 export function looksLikeAvailability(text: string) {
   const t = text.toLowerCase().replace(/ё/g, "е");
   if (t.length > 300 || t.startsWith("/")) return false;
-  const cue = /(могу|смогу|не могу|удобно|свобод|получится|подходит|подойд|давайте|давай|буду|занят|норм|вариант|можно|я за|не выйдет|не успеваю|успею|освобожусь|в любое|без разницы)/.test(t);
+  const cue = /(могу|можем|смогу|сможем|не могу|удобно|свобод|получится|подходит|подойд|давайте|давай|буду|занят|норм|вариант|можно|я за|не выйдет|не успеваю|успею|освобожусь|в любое|без разницы|допустим)/.test(t) ||
+    /(^|[^а-я])(в |во )?(понедельник|вторник|сред[ауы]|четверг|пятниц[ауы]|суббот[ауы]|воскресень[ея]|пн|вт|ср|чт|пт|сб|вс|выходные|будни)([^а-я]|$)/.test(t) ||
+    /(^|\s)(с|после|до|к|от)\s*\d{1,2}([:.]\d{2})?(\s|$|ч)/.test(t);
   const words = t.split(/\s+/).filter(Boolean).length;
   // вопрос к боту или собеседнику («а куда делась пт?») — не ответ
   if (!cue && (/\?\s*$/.test(t) || /(^|\s)(куда|почему|зачем|что|как|где|кто|разве)(\s|$)/.test(t))) return false;
