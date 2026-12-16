@@ -13,3 +13,14 @@ const ppl = [
 ];
 console.log(findSlots(ppl, 90, [5,6,7,1,2,3,4]));
 for (const c of ["чт после 19 и пт после 20","четверг или пятница вечером","во вторник или в среду с 18 до 20","пн не могу а вт после 19"]) { const p = parseAvailability(c, 5); console.log(c.padEnd(40), p ? describe(p) : "—"); }
+// правка по тестам 15 декабря: «я с 10», «я с 11» → первым предлагаем начало общего окна, 11:00
+{
+  const two = [
+    { userId: 1, name: "a", parsed: parseAvailability("в субботу с 10 до 14")! },
+    { userId: 2, name: "b", parsed: parseAvailability("в субботу с 11 до 14")! },
+  ];
+  const s = findSlots(two, 90, [6]);
+  const ok = s[0]?.start === 11 * 60 && s[0].who.length === 2 && !s.some((x) => x.who.length < 2);
+  console.log(ok ? "✅" : "❌", "общее окно: первым — 11:00 для обоих, без варианта «может только один» в тот же день", JSON.stringify(s.map((x) => [x.start / 60, x.who.length])));
+  if (!ok) process.exit(1);
+}
