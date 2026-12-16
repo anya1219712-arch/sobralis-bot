@@ -68,6 +68,13 @@ export async function runDietFilterChecks(sql:any,bot:Bot,out:any[],check:(name:
   await sql`insert into reviews(round_id,venue_id,chat_id,user_id,name,place_score,is_test) values(${r.id},${a},${gid},${uid+10},'Тест',4,false),(${r.id},${un.id},${gid},${uid+11},'Тест',5,false)`;
   const top=await bot.candidates(r.id,{kind:'top',diet:'vegan'});
   check('позиции: фильтр работает в рейтинге пользователей',top.includes(a)&&!top.includes(un.id));
+  const noise=await sql`insert into venues(city,name,address,metro,formats,vibes,description,source_title,source_url,source_date,kind,lat,lng,price_level)
+    select 'Москва','Учебное место без отметок '||i,'Учебный адрес','Китай-город','{friends}','{cozy}','Учебная карточка','Проверка','https://example.org','2026-12-17'::date,'restaurant',55.757,37.631,1 from generate_series(1,151) i returning id`;
+  await sql`insert into reviews(round_id,venue_id,chat_id,user_id,name,place_score,is_test)
+    select ${r.id},id,${gid},${uid+1000}+row_number() over(),'Тест',5,false from venues where id in ${sql(noise.map((v:any)=>v.id))}`;
+  const initial=await bot.candidates(r.id,{kind:'restaurant'});
+  check('позиции: подходящее место бывает за пределами первых 150',initial.length===150&&!initial.includes(a));
+  check('позиции: фильтр доступен за пределами обычной подборки',(await bot.dietChoices(r.id,{kind:'restaurant'})).some(x=>x[0]==='vegan'&&x[2]>0));
   await sql`update rounds set status='confirmed' where id=${r.id}`;
   const frozen=JSON.stringify((await state()).place);await press('da:vegetarian');
   check('позиции: назначенная встреча защищена',JSON.stringify((await state()).place)===frozen);
