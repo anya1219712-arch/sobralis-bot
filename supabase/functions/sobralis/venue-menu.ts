@@ -99,13 +99,19 @@ export function matchesDiet(venue: MenuVenue, key: DietKey): boolean {
   const keys = venueMenu(venue)?.diet_keys ?? [];
   return keys.includes(key) || (key === "vegetarian" && keys.includes("vegan"));
 }
-export const dietNote = (menu: VenueMenu | null) => menu?.diet_keys?.includes("vegan") ? "🌱 Есть веганское" : menu?.diet_keys?.includes("vegetarian") ? "🌱 Есть вегетарианское" : "";
+export const dietNote = (menu: VenueMenu | null, diet?: DietKey | null) => {
+  const keys = menu?.diet_keys ?? [];
+  const key = diet && (keys.includes(diet) || (diet === "vegetarian" && keys.includes("vegan"))) ? diet
+    : keys.includes("vegan") ? "vegan" : keys.includes("vegetarian") ? "vegetarian" : null;
+  return key === "vegan" ? "🌱 Есть веганские позиции" : key === "vegetarian" ? "🌱 Есть вегетарианские позиции" : "";
+};
 
-/** В Telegram - две строки в существующем сообщении. Не создаёт кнопок и событий. */
-export function menuLines(menu: VenueMenu | null): string {
+/** Кухня и меню; подтверждённые позиции — отдельной строкой после меню. */
+export function menuLines(menu: VenueMenu | null, diet?: DietKey | null): string {
   if (!menu) return "";
   const prefix = menu.status === "limited" ? "По карточке" : menu.status === "not_food" ? "Формат" : menu.status === "unpublished" ? "Меню" : menu.scope === "network" ? "В меню сети" : "В меню";
-  return (menu.cuisine ? `${menu.label}: <b>${escape(menu.cuisine)}</b>\n` : "") + `${prefix}: ${escape(menu.highlights)}${dietNote(menu) ? ` · ${dietNote(menu)}` : ""}\n`;
+  const note = dietNote(menu, diet);
+  return (menu.cuisine ? `${menu.label}: <b>${escape(menu.cuisine)}</b>\n` : "") + `${prefix}: ${escape(menu.highlights)}\n` + (note ? `${note}\n` : "");
 }
 
 export const menuLinkLabel = (menu: VenueMenu) => menu.status === "unpublished" ? "Проверить меню" : menu.status === "not_food" ? "Карточка места" : menu.scope === "network" ? "Меню сети" : "Открыть меню";
