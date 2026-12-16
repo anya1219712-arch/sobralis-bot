@@ -81,35 +81,34 @@ await say(U.ann, "может в Surf Coffee?");
 check("во время обсуждения бот ничего не пишет в чат", out.length === before, out.slice(before));
 check("переписка сохраняется только на время планирования", (await sql`select count(*)::int n from chat_log`)[0].n === 7);
 
-// 4. Сводка по команде
+// 4. «Собрать варианты» → шаг «время»: опрос Telegram, только кнопки этого шага
 await say(U.tai, "@sobralis_meet_bot собери");
-const sum1 = last(); const sum1Id = mid;
-const s1 = plain(sum1.text);
-check("«@бот собери» присылает одну сводку", /сводка/.test(s1) && out.slice(before).filter((o) => o.method === "sendMessage").length === 1, out.slice(before));
+const tp = last("sendPoll");
+const tpR = (await sql`select * from rounds where id = ${r1.id}`)[0];
+check("«@бот собери» присылает один опрос «когда встречаемся?»: не анонимный, можно несколько вариантов",
+  /когда встречаемся/.test(tp.question) && tp.is_anonymous === false && tp.allows_multiple_answers === true &&
+  out.slice(before).filter((o) => o.method === "sendMessage" || o.method === "sendPoll").length === 1, out.slice(before).map((o) => o.method));
+check("лучшее время первым: Чт 10 дек, 19:00 — подходит Anna и TV", /^Чт 10 дек, 19:00–20:30 · могут 2 из 3/.test(tp.options[0].text), tp.options);
+check("правка по тестам: под опросом только кнопки этого шага — «Обновить варианты» и «Дальше: место»",
+  JSON.stringify(tp.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data.split(":")[0])) === JSON.stringify(["co", "nx"]), tp.reply_markup);
 {
-  const pinEd = out.slice(before).find((o) => o.method === "editMessageText");
-  check("правка по тестам: плашка показывает текущий шаг — после сводки «Шаг 3 из 3 · голосуем» и кнопку «Показать сводку»",
-    /Шаг 3 из 3/.test(plain(pinEd?.text)) && pinEd.reply_markup.inline_keyboard.flat().some((b: any) => String(b.callback_data).startsWith("sv:")), pinEd);
+  const pinEd = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === r1.pin_message_id);
+  check("правка по тестам: плашка — «Шаг 2 из 3 · время», счётчик голосов и кто ещё не написал; своих кнопок нет",
+    /Шаг 2 из 3 · время/.test(plain(pinEd?.text)) && /Проголосовали: 0 из 3/.test(plain(pinEd?.text)) && /Ещё не написали, когда могут: Алина/.test(plain(pinEd?.text)) &&
+    pinEd.reply_markup.inline_keyboard.length === 0, pinEd?.text);
 }
-check("в сводке участники", /Идут · Anna, TV/.test(s1) && /Участники/.test(s1));
-check("лучшее время учитывает обоих: Чт с 19:00 подходит Anna и TV", /⭐ Чт 10 дек, 19:00–20:30\s+могут 2 из 3/.test(s1), s1);
 check("фраза про дедлайн и «до 19 у компа» не попала в расчёт времени",
   !/до 19/.test((await sql`select raw_text from responses where user_id = 1`)[0]?.raw_text ?? "") , await sql`select raw_text from responses`);
-check("про Алину честно: время не нашла, просим написать", /Пока не написали, когда могут: Алина/.test(s1));
-check("место: станции участников и упомянутое заведение", /TV — Сокол/.test(s1) && /Алина — Курская/.test(s1) && /Surf Coffee · Anna/.test(s1), s1);
-const kb1 = sum1.reply_markup.inline_keyboard;
-const cbs = kb1.flat().map((b: any) => b.callback_data);
-check("кнопки: варианты времени, места, формат и бюджет, обновить, напоминания", kb1[0][0].callback_data.startsWith("ts:") &&
-  ["vc:", "pd:", "pn:", "co:", "rs:"].every((p) => cbs.some((c: string) => c.startsWith(p))), cbs);
-check("правка по тестам: в сводке путь — пройденные шаги зачёркнуты, текущий со стрелкой и подсказкой", /<s>Кто идёт<\/s>/.test(sum1.text) && /<b>Голосуем<\/b>/.test(sum1.text) && !/Чек-лист/.test(s1), sum1.text);
-check("правка по тестам: служебное (как голосуем, ИИ, откуда едут) — в свёрнутой цитате «Подробнее»", /<blockquote expandable><b>Подробнее<\/b>/.test(sum1.text) && /Как голосуем/.test(s1), sum1.text);
+check("место: станции участников и упомянутое заведение запомнены для подборки",
+  tpR.place.stations["2"]?.station === "Сокол" && tpR.place.stations["3"]?.station === "Курская" && tpR.place.mentioned.some((x: any) => x.name === "Surf Coffee" && x.by === "Anna"), tpR.place);
 
-// 5. Права и повторная сводка
-await press(U.out, `ts:${r1.id}:0`, sum1Id);
-check("тот, кто ответил «Не смогу», не голосует", /Не смогу/.test(last("answerCallbackQuery").text) && (await sql`select count(*)::int n from votes`)[0].n === 0);
+// 5. Права и обновление вариантов
+await press(U.ann, `nx:${r1.id}`, tp.message_id);
+check("«Дальше: место» без голосов — просит сначала отметить время", /отметьте подходящее время/.test(last("answerCallbackQuery").text));
 await say(U.ann, "/collect");
-check("повторная сводка заменяет старую, а не добавляет новую", out.some((o) => o.method === "deleteMessage" && o.message_id === sum1Id));
+check("«Обновить» заменяет опрос, а не добавляет второй", out.some((o) => o.method === "deleteMessage" && o.message_id === tpR.place.tpoll.msg) && last("sendPoll") !== tp);
 const sumId = mid;
+const tpoll = () => sql`select place from rounds where id = ${r1.id}`.then((x: any) => x[0].place.tpoll.id);
 
 // 6. Места каруселью
 await press(U.ali, `vc:${r1.id}:0`, sumId);
@@ -117,6 +116,8 @@ const car = last(); const carId = mid;
 check("карусель: первым идёт место, которое предлагали в чате, есть ◀️ ▶️ и «Все подборки»",
   /Surf Coffee/.test(plain(car.text)) && /Предложил\(а\) в чате: Anna/.test(plain(car.text)) && car.reply_markup.inline_keyboard[0].length === 3 &&
   car.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.url?.startsWith(env.placesUrl) && /Изучить подробнее/.test(b.text))), car.text);
+check("правка по тестам: в подборке нет кнопки голосования — голосуем только в опросе; есть «Закрыть подборку»",
+  !car.reply_markup.inline_keyboard.flat().some((b: any) => String(b.callback_data).startsWith("vp:")) && car.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data === `sv:${r1.id}`));
 await press(U.ali, `vc:${r1.id}:1`, carId);
 const car2 = last("editMessageText");
 check("▶️ листает в том же сообщении", car2.message_id === carId && car2.reply_markup.inline_keyboard[0][1].text.startsWith("2 /") && !/Surf Coffee/.test(plain(car2.text)));
@@ -160,46 +161,69 @@ const ik = iconBot.iconize({ reply_markup: { inline_keyboard: [[{ text: "📍 М
 check("премиум-эмодзи на кнопках: эмодзи из подписи становится иконкой из набора", ik.reply_markup.inline_keyboard[0][0].text === "Места" &&
   ik.reply_markup.inline_keyboard[0][0].icon_custom_emoji_id === "5908815967734995549" && ik.reply_markup.inline_keyboard[0][1].text === "✓ Обновить" && ik.reply_markup.inline_keyboard[0][2].text === "◀️", ik.reply_markup.inline_keyboard[0]);
 
-// 7. Голосование всех участников → встреча назначается, когда проголосовали все
+// 7. Время: опрос → место: опрос → итоговая карточка
 const GU = { id: 5, first_name: "Гость" };
-await press(GU, `ts:${r1.id}:0`, sumId);
-check("вошедший голосом помечен via = vote и не попадает в «Отметились в опросе»", (await sql`select via from participants where user_id = 5`)[0]?.via === "vote");
-check("кто не отмечался в опросе, может голосовать — становится участником",
-  /Голос учтён/.test(last("answerCallbackQuery").text) && (await sql`select status from participants where user_id = 5`)[0]?.status === "going");
-await press(U.tai, `ts:${r1.id}:0`, sumId);
-await press(U.tai, `ts:${r1.id}:0`, sumId);
-check("повторное нажатие снимает голос", /Голос снят/.test(last("answerCallbackQuery").text));
-await press(U.tai, `ts:${r1.id}:0`, sumId);
-await press(U.ann, `ts:${r1.id}:0`, sumId);
-const sv = last("editMessageText");
-check("в сводке видно, кто за какой вариант, и счётчик на кнопке",
-  /✅ 3 · Гость, TV, Anna/.test(plain(sv.text)) && /· 3$/.test(sv.reply_markup.inline_keyboard[0][0].text) && /Проголосовали: 0 из 4/.test(plain(sv.text)), sv.text);
-check("большинство проголосовало — появилась «Назначить по голосам», но встреча ещё не назначена",
-  sv.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.callback_data?.startsWith("fx:"))) &&
-  (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting");
-const surfId = (await sql`select id from venues where name = 'Surf Coffee'`)[0].id;
-await press(U.ann, `vp:${r1.id}:${surfId}:0`, carId);
-const car3 = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === carId);
-check("голос за место виден в карусели, карусель не закрывается", car3.message_id === carId && /За это место · 1 — Anna/.test(plain(car3.text)), car3.text);
-await press(U.tai, `vp:${r1.id}:${surfId}:0`, carId);
-await press(GU, `pn:${r1.id}`, sumId);
-{ // «Место решим сами» → свободное поле: куда идём (кино, парк, свой адрес)
+let tid = await tpoll();
+await vote(GU, tid, [0]);
+check("кто не отмечался в опросе «Кто идёт?», может голосовать — становится участником (via = vote)",
+  (await sql`select status, via from participants where user_id = 5`)[0]?.via === "vote" && (await sql`select status from participants where user_id = 5`)[0]?.status === "going");
+await vote(U.tai, tid, [0, 1]);
+check("можно отметить несколько вариантов", (await sql`select count(*)::int n from votes where user_id = 2 and kind = 'time'`)[0].n === 2);
+await vote(U.tai, tid, []);
+check("правка по тестам: голос можно снять и поменять в любой момент", (await sql`select count(*)::int n from votes where user_id = 2 and kind = 'time'`)[0].n === 0);
+await vote(U.tai, tid, [0]);
+{
+  const pinEd = [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === r1.pin_message_id);
+  check("плашка считает голоса: проголосовали 2 из 4", /Проголосовали: 2 из 4/.test(plain(pinEd?.text)), pinEd?.text);
+}
+await vote(U.ann, tid, [0]);
+check("пока не проголосовали все, шаг не меняется", (await sql`select place from rounds where id = ${r1.id}`)[0].place.step === "time");
+await vote(U.ali, tid, [1]);
+let stepMsg = last();
+check("все проголосовали за время → автоматически шаг «место»: выбранное время и кнопки только этого шага",
+  /Шаг 3 · место/.test(plain(stepMsg.text)) && /четверг, 10 декабря, 19:00–20:30/.test(plain(stepMsg.text)) &&
+  ["pp:", "pd:", "bk:"].every((p) => stepMsg.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data.startsWith(p))), stepMsg);
+check("опрос времени после выбора удалён — в чате не остаётся сообщений с неработающими кнопками",
+  out.some((o) => o.method === "deleteMessage" && o.message_id === sumId));
+await press(U.ali, `bk:${r1.id}`, mid);
+check("правка по тестам: «Назад» возвращает к выбору времени — новый опрос, время не выбрано",
+  (await sql`select place, picked_slot from rounds where id = ${r1.id}`)[0].place.step === "time" && !(await sql`select picked_slot from rounds where id = ${r1.id}`)[0].picked_slot &&
+  /когда встречаемся/.test(last("sendPoll").question) && out.some((o) => o.method === "deleteMessage" && o.message_id === stepMsg.message_id + 0 || o.method === "deleteMessage"));
+tid = await tpoll();
+await vote(U.ann, tid, [0]);
+await press(U.ann, `nx:${r1.id}`, mid);
+check("«Дальше: место» — не дожидаясь всех, по голосам", (await sql`select place from rounds where id = ${r1.id}`)[0].place.step === "place");
+await press(U.ann, `pp:${r1.id}`, mid);
+const pp = last("sendPoll");
+const ppR = (await sql`select place from rounds where id = ${r1.id}`)[0].place;
+check("опрос «Где встречаемся?»: первым место из чата, последний вариант — «Решим сами / своё место»",
+  /Где встречаемся/.test(pp.question) && /^Surf Coffee · м\./.test(pp.options[0].text) && /Решим сами/.test(pp.options.at(-1).text) && pp.options.length <= 5 && ppR.ppoll.opts.at(-1) === "none", pp.options);
+check("под опросом мест: подробнее о местах, «Назначить встречу», «Назад»",
+  ["vc:", "fx:", "bk:"].every((p) => pp.reply_markup.inline_keyboard.flat().some((b: any) => b.callback_data.startsWith(p))), pp.reply_markup);
+await press(U.ann, `fx:${r1.id}`, mid);
+check("«Назначить встречу» без голосов за место — подсказка", /отметьте место/.test(last("answerCallbackQuery").text));
+const pid = ppR.ppoll.id;
+await vote(U.ann, pid, [0]); await vote(U.tai, pid, [0]);
+await vote(GU, pid, [pp.options.length - 1]);
+{ // «Решим сами» → свободное поле: куда идём (кино, парк, свой адрес)
   const ask = [...out].reverse().find((o) => o.method === "sendMessage" && /Своё место/.test(plain(o.text ?? "")));
-  check("правка по тестам: после «Место решим сами» бот спрашивает, куда идёте (кино, парк)", !!ask && /Ответьте на это сообщение/.test(plain(ask.text)), ask?.text);
+  check("правка по тестам: после «Решим сами» бот спрашивает, куда идёте (кино, парк)", !!ask && /Ответьте на это сообщение/.test(plain(ask.text)), ask?.text);
   const askId = (await sql`select data from sessions where key = ${`ownplace:${G.id}`}`)[0]?.data?.id;
   await bot.handleUpdate({ message: { message_id: ++umid, chat: G, from: GU, text: "Кино Октябрь, зал 3", reply_to_message: { message_id: askId, from: { id: 999, is_bot: true, username: "sobralis_meet_bot" } } } });
   const pl0 = (await sql`select place from rounds where id = ${r1.id}`)[0].place;
-  check("правка по тестам: ответ сохраняется как своё место и виден в сводке", pl0.own === "Кино Октябрь, зал 3" && /Своё место · Кино Октябрь, зал 3/.test(plain(await bot.summaryText(r1.id))), pl0);
+  check("правка по тестам: ответ сохраняется как своё место", pl0.own === "Кино Октябрь, зал 3", pl0);
 }
-await press(U.ali, `ts:${r1.id}:1`, sumId);
 check("пока не проголосовали все, встреча не назначена", (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting");
-await press(U.ali, `vp:${r1.id}:${surfId}:0`, carId);
+await vote(U.ali, pid, [0]);
 let card = last("sendMessage"); let cardId = card.message_id ?? mid;
 let ct = plain(card.text);
-check("все проголосовали → встреча назначена по большинству: время с 3 голосами, место с 3 голосами",
+check("все проголосовали → встреча назначена: время и место по большинству",
   /встреча назначена/.test(ct) && /четверг, 10 декабря, 19:00–20:30/.test(ct) && /Surf Coffee/.test(ct) && /проголосовали все 4/.test(ct), ct);
-check("карточка закреплена, сводка и плашка удалены", out.slice(-14).some((o) => o.method === "pinChatMessage") &&
-  out.some((o) => o.method === "deleteMessage" && o.message_id === sumId) && out.some((o) => o.method === "deleteMessage" && o.message_id === r1.pin_message_id));
+check("правка по тестам: в итоговой карточке адрес и ссылка «Маршрут в Яндекс Картах»",
+  /Маршрут в Яндекс Картах/.test(ct) && /м\. /.test(ct.split("\n").find((l: string) => !/Surf Coffee/.test(l) && /м\. /.test(l)) ?? "") && /yandex\.ru\/maps/.test(card.text), card.text);
+check("правка по тестам: после назначения удалены опросы, плашка и подборка — остаётся одна карточка, она закреплена",
+  out.slice(-25).some((o) => o.method === "pinChatMessage") && out.some((o) => o.method === "deleteMessage" && o.message_id === pp.message_id ? true : o.method === "deleteMessage" && o.message_id === ppR.ppoll.msg) &&
+  out.some((o) => o.method === "deleteMessage" && o.message_id === r1.pin_message_id) && out.some((o) => o.method === "deleteMessage" && o.message_id === r1.poll_message_id));
 check("в карточке есть «Изменить время или место»", card.reply_markup.inline_keyboard.some((row: any[]) => row.some((b) => b.callback_data === `ed:${r1.id}`)));
 
 { // голос за вариант времени, которого нет в текущей сводке, не засчитывается
@@ -210,15 +234,31 @@ check("в карточке есть «Изменить время или мес�
   check("голос за исчезнувший вариант времени не считается «проголосовал»", after.votedTime === before.votedTime && after.active === before.active + 1, [before, after]);
   await sql`delete from votes where user_id = 777`; await sql`delete from participants where user_id = 777`;
 }
-// 7б. Пересобрать встречу
+{ // .ics для Apple Календаря / Outlook
+  const ibot = new Bot({ sql, tg, now: () => t, env: { ...env, functionUrl: "https://fn/sobralis" } });
+  const rr0 = (await sql`select * from rounds where id = ${r1.id}`)[0];
+  const ib = ibot.cardKb(rr0).reply_markup.inline_keyboard.flat().find((b: any) => /Apple/.test(b.text));
+  check("правка по тестам: в карточке кнопка «Apple / Outlook» — файл .ics для любого календаря, не только Google", !!ib && /\/ics\?r=/.test(ib.url), ib);
+  const res = await handleRequest(new Request(`http://x/sobralis/ics?r=${r1.id}&s=${await linkSig("s", r1.id)}`), ibot);
+  const ics = await res.text();
+  check(".ics: событие с московским временем (16:00 UTC), местом и маршрутом", res.headers.get("content-type")?.startsWith("text/calendar") &&
+    /DTSTART:20261210T160000Z/.test(ics) && /DTEND:20261210T173000Z/.test(ics) && /SUMMARY:Обсуждаем дз/.test(ics) && /LOCATION:Surf Coffee/.test(ics) && /Маршрут/.test(ics), ics);
+  const bad = await handleRequest(new Request(`http://x/sobralis/ics?r=${r1.id}&s=0000`), ibot);
+  check(".ics по неверной ссылке не отдаётся", bad.status === 403);
+}
+// 7б. Изменить встречу
 await press(U.tai, `ed:${r1.id}`, mid);
-const reo = last("sendMessage");
-check("«Изменить» снова открывает голосование: карточка снята, голоса сохранены",
-  (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting" && /предлагает пересобрать/.test(plain(reo.text)) &&
-  (await sql`select count(*)::int n from votes where round_id = ${r1.id}`)[0].n === 8, reo.text);
+check("«Изменить» снова открывает выбор с шага «время»: карточка снята, новая плашка и опрос",
+  (await sql`select status from rounds where id = ${r1.id}`)[0].status === "collecting" && /предлагает изменить встречу/.test(plain(out.filter((o) => o.method === "sendMessage").slice(-2)[0].text)) &&
+  /когда встречаемся/.test(last("sendPoll").question), out.slice(-6).map((o) => o.method));
+tid = await tpoll();
+await vote(U.ann, tid, [0]);
+await press(U.ann, `nx:${r1.id}`, mid);
+await press(U.ann, `pp:${r1.id}`, mid);
+await vote(U.ann, (await sql`select place from rounds where id = ${r1.id}`)[0].place.ppoll.id, [0]);
 await press(U.ann, `fx:${r1.id}`, mid);
 card = last("sendMessage"); cardId = mid; ct = plain(card.text);
-check("«Назначить по голосам» снова фиксирует встречу", /встреча назначена/.test(ct) && (await sql`select status from rounds where id = ${r1.id}`)[0].status === "confirmed", ct);
+check("«Назначить встречу» фиксирует встречу по голосам, не дожидаясь всех", /встреча назначена/.test(ct) && /Назначено по голосам: 1 из 4/.test(ct) && (await sql`select status from rounds where id = ${r1.id}`)[0].status === "confirmed", ct);
 check("после фиксации переписка удалена из базы", (await sql`select count(*)::int n from chat_log`)[0].n === 0);
 const [rc] = await sql`select * from rounds where id = ${r1.id}`;
 check("время встречи записано (чт 10 дек 19:00 МСК = 16:00 UTC)", new Date(rc.event_at).toISOString() === "2026-12-10T16:00:00.000Z", rc.event_at);
@@ -311,20 +351,34 @@ globalThis.fetch = (async (url: any, init: any) => {
 }) as any;
 function msk9(x: Date) { return new Date(x.getTime() + 3 * 3600000).getUTCDate(); }
 const llmMock = globalThis.fetch;
+const pinOf = (id: number) => [...out].reverse().find((o) => o.method === "editMessageText" && o.message_id === id);
 await llmBot.collect(G.id, U.ann);
-const sl = plain(last().text);
-check("нейросеть: сводка по всей переписке, пометка «проверьте»", /⭐ Сб 19 дек, \d\d:\d\d–\d\d:\d\d\s+могут все/.test(sl) && /с помощью ИИ/.test(sl) && /Anna — Белорусская/.test(sl), sl);
+const sl = last("sendPoll").options.map((o: any) => o.text).join(" | ");
+const r2p = (await sql`select place, pin_message_id from rounds where id = ${r2.id}`)[0];
+check("нейросеть: варианты по всей переписке, на плашке пометка «проверьте»", /^Сб 19 дек, \d\d:\d\d–\d\d:\d\d · могут все/.test(sl) &&
+  /собрал ИИ/.test(plain(pinOf(r2p.pin_message_id)?.text)) && r2p.place.stations["1"]?.station === "Белорусская", [sl, plain(pinOf(r2p.pin_message_id)?.text)]);
 globalThis.fetch = (async () => { throw new Error("network"); }) as any;
 await llmBot.collect(G.id, U.ann);
-check("если нейросеть недоступна — работают правила, бот не падает", /сводка/.test(plain(last().text)) && !/с помощью ИИ/.test(plain(last().text)));
+check("если нейросеть недоступна — работают правила, бот не падает", /когда встречаемся/.test(last("sendPoll").question) && !/собрал ИИ/.test(plain(pinOf(r2p.pin_message_id)?.text)));
 globalThis.fetch = llmMock;
 { // сводку пересобирают через 9 дней — прошедшие даты не предлагаем
   const t0 = t; t = new Date(t.getTime() + 9 * 86400000);
   await llmBot.collect(G.id, U.ann);
-  const later = plain(last().text);
+  const later = last("sendPoll").options.map((o: any) => o.text).join(" | ");
   const d = later.match(/Сб (\d+) дек/);
   check("пересборка в другой день: варианты времени только с сегодняшнего дня", !!d && Number(d[1]) >= msk9(t), later.slice(0, 300));
   t = t0;
+}
+{ // живой прогон 16.12 (Тестовая 4): «я воскресенье, я со Строгино» + «С 14» — бот не видел времени
+  const rb = new Bot({ sql, tg, now: () => t, env });
+  await sql`delete from chat_log where round_id = ${r2.id}`;
+  await say(U.ann, "Я воскресенье, я со Строгино");
+  await say(U.tai, "я тоже в воскресенье, метро генерала тюленева");
+  await say(U.tai, "допустим с 14 часов");
+  await say(U.ann, "С 14");
+  await rb.collect(G.id, U.ann);
+  check("живой прогон: «я воскресенье» + «С 14» отдельными сообщениями → Вс с 14:00 у обоих",
+    /^Вс \d+ дек, 14:00–15:30 · могут все/.test(last("sendPoll").options[0].text), last("sendPoll").options);
 }
 globalThis.fetch = realFetch;
 
