@@ -4,9 +4,11 @@ import postgres from "postgres";
 import { readFileSync, rmSync } from "node:fs";
 import { Bot, handleRequest } from "../supabase/functions/sobralis/bot.ts";
 import { linkSig, b64url } from "../supabase/functions/sobralis/calendar.ts";
+import { runBookingChecks } from "./booking.checks.ts";
 
 const dir = "/tmp/sobralis-pg"; rmSync(dir, { recursive: true, force: true });
-const pg = new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: 54329, persistent: false });
+const pg = new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port: 54329, persistent: false,
+  postgresFlags: ["-c", "unix_socket_directories="] });
 await pg.initialise(); await pg.start();
 process.on("uncaughtException", async (e) => { console.error(e); await pg.stop(); process.exit(1); });
 process.on("unhandledRejection", async (e) => { console.error(e); await pg.stop(); process.exit(1); });
@@ -670,6 +672,7 @@ check("метрики отзывов: доля встреч с отзывом и
 check("метрики v3 считаются из таблиц", met.metrics.find((x: any) => x.id === "poll_rate").value === 75 &&
   met.metrics.find((x: any) => x.id === "place_rate").value === 100 && met.metrics.find((x: any) => x.id === "collects_per_meeting").value != null, met.metrics.map((x: any) => [x.id, x.value, x.n]));
 
+await runBookingChecks(sql, check);
 console.log(`\n${ok} ок, ${fail} ошибок`);
 await sql.end(); await pg.stop();
 process.exit(fail ? 1 : 0);
