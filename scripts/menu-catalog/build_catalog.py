@@ -92,6 +92,38 @@ def kitchen(data,venue):
     if primary=='кафе' and any(cuisine_key(x.get('id','')) for x in cuisines):return True
     return venue.get('kind')=='restaurant'
 
+def diet_tags(text):
+    text=norm(text)
+    if re.search(r'не\s+(?:веган|вегетариан)|non[- ]?(?:vegan|vegetarian)|not\s+(?:vegan|vegetarian)',text):return []
+    vegan=bool(re.search(r'\bvegan\b|\bвеган\w*',text))
+    vegetarian=bool(re.search(r'\bvegetarian\b|\bвегетариан\w*',text))
+    # A mixed section does not establish that any particular item is vegan.
+    return ['vegan'] if vegan and not vegetarian else ['vegetarian'] if vegetarian else []
+
+def diet_conflict(text,key):
+    text=norm(text)
+    if re.search(r'растительн|веган|соев|vegan|plant[- ]based',text):return False
+    pattern=r'говядин|свинин|куриц|бекон|ветчин|лосос|тун[её]ц|кревет|морепродукт|\bchicken\b|\bbeef\b|\bfish\b'
+    if key=='vegan':pattern+=r'|моцарелл|пармезан|сливочн|\bсыр\b|молочн|яйц|\bмед\b|\bcheese\b|\begg\b|\bhoney\b'
+    return bool(re.search(pattern,text))
+
+def dietary(data):
+    found=set();evidence=[];conflicts=[]
+    for c in data.get('cuisine') or []:
+        key={'vegetarian_cuisine':'vegetarian','vegan_cuisine':'vegan'}.get(c.get('id'))
+        if key:found.add(key);evidence.append({'key':key,'type':'cuisine','label':c['name']})
+    for group in data.get('menu_groups') or []:
+        category=group.get('category','');examples=group.get('examples') or []
+        for key in diet_tags(category):
+            if any(diet_conflict(title,key) for title in examples):
+                conflicts.append({'key':key,'category':category,'reason':'conflicting item name'});continue
+            found.add(key);evidence.append({'key':key,'type':'menu_category','label':category})
+        for title in examples:
+            for key in diet_tags(title):
+                if not diet_conflict(title,key):found.add(key);evidence.append({'key':key,'type':'item_label','label':title})
+    if 'vegan' in found:found.add('vegetarian')
+    return [k for k in ['vegetarian','vegan'] if k in found],evidence,conflicts
+
 def build():
     rows=json.loads((ROOT/'venues_before.json').read_text())
     entries={};labels={'italian':'Итальянская','european':'Европейская','bbq':'Мясная / барбекю','georgian':'Грузинская','mexican':'Мексиканская','chinese':'Китайская'}
@@ -103,6 +135,7 @@ def build():
         highlights,status=summary(d, prefer_drinks=venue.get('kind')=='bar' or (venue.get('kind')=='coffee' and not is_kitchen))
         not_food=norm(venue.get('category') or '') in NO_FOOD
         if not_food:highlights,status='меню питания не заявлено','not_food';is_kitchen=False
+        diets,diet_evidence,diet_conflicts=dietary(d) if not not_food else ([],[],[])
         keys=[]
         if is_kitchen:
             for c in d.get('cuisine') or []:
@@ -118,14 +151,16 @@ def build():
         elif is_kitchen and (primary=='кафе' or browse=='coffee'):browse='cafe'
         elif browse=='coffee':browse='coffee'
         entry={'n':venue['name'],'y':d.get('ya_id') or '', 'h':highlights,'q':status,'k':is_kitchen,'c':keys,'b':browse}
+        if diets:entry['d']=diets
         if d.get('menu_url') and d['menu_url']!=d.get('source_url'):entry['u']=d['menu_url']
         entries[str(venue['id'])]=entry
         stats[status]+=1;stats['kitchen']+=is_kitchen;stats['cuisine']+=bool(keys);stats['cached']+=path.exists()
         stats['kind_'+browse]+=1
+        for key in diets:stats['diet_'+key]+=1
         if status in ['unpublished','limited']:gaps.append({'id':venue['id'],'name':venue['name'],'status':status,'official_urls':d.get('official_urls',[]),'menu_url':d.get('source_url') or venue.get('maps_url')})
-        audit_rows.append({'id':venue['id'],'name':venue['name'],'status':status,'highlights':highlights,'cuisine_keys':keys,'kitchen':is_kitchen,'browse_kind':browse,'source':d.get('source_url'),'sha256':d.get('source_sha256'),'checked_at':d.get('checked_at')})
+        audit_rows.append({'id':venue['id'],'name':venue['name'],'status':status,'highlights':highlights,'cuisine_keys':keys,'kitchen':is_kitchen,'browse_kind':browse,'diet_keys':diets,'diet_evidence':diet_evidence,'diet_conflicts':diet_conflicts,'source':d.get('source_url'),'sha256':d.get('source_sha256'),'checked_at':d.get('checked_at')})
     out=Path(os.environ.get('SOBRALIS_MENU_REPO',ROOT/'repo'))/'supabase/functions/sobralis/venue-menu-catalog.ts'
-    out.write_text('/** Public menu facts, refreshed '+DATE+'. Source audit is kept separately. */\nexport const CATALOG_DATE = '+json.dumps(DATE)+';\nexport const CATALOG_CUISINES: Record<string,string> = '+json.dumps(labels,ensure_ascii=False,separators=(',',':'))+';\nexport interface CatalogEntry { n:string; y:string; h:string; q:string; k:boolean; c:string[]; b:string; u?:string; }\nexport const MENU_CATALOG: Record<string,CatalogEntry> = '+json.dumps(entries,ensure_ascii=False,separators=(',',':'))+';\n')
+    out.write_text('/** Public menu facts, refreshed '+DATE+'. Source audit is kept separately. */\nexport const CATALOG_DATE = '+json.dumps(DATE)+';\nexport const CATALOG_CUISINES: Record<string,string> = '+json.dumps(labels,ensure_ascii=False,separators=(',',':'))+';\nexport interface CatalogEntry { n:string; y:string; h:string; q:string; k:boolean; c:string[]; b:string; u?:string; d?:string[]; }\nexport const MENU_CATALOG: Record<string,CatalogEntry> = '+json.dumps(entries,ensure_ascii=False,separators=(',',':'))+';\n')
     (ROOT/'catalog-audit.json').write_text(json.dumps(audit_rows,ensure_ascii=False,indent=2))
     (ROOT/'menu-gaps.json').write_text(json.dumps(gaps,ensure_ascii=False,indent=2))
     (ROOT/'coverage.json').write_text(json.dumps({'total':len(rows),'date':DATE,'stats':dict(stats),'cuisines':labels},ensure_ascii=False,indent=2))

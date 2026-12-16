@@ -1,5 +1,5 @@
 import json, unittest
-from build_catalog import summary, cuisine_key, kitchen
+from build_catalog import summary, cuisine_key, kitchen, dietary
 from collect_public_menus import parse_page
 
 class CatalogTests(unittest.TestCase):
@@ -26,5 +26,19 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(kitchen({'cuisine':[{'id':'no_cuisine'}]}, {'name':'Бар','kind':'bar'}))
     def test_unrelated_words(self):
         self.assertNotIn('десерты',summary({'menu_groups':[{'category':'Горячее','examples':['Печень']} ]})[0])
+    def test_explicit_vegetarian(self):
+        self.assertEqual(dietary({'cuisine':[{'id':'vegetarian_cuisine','name':'вегетарианская'}]})[0],['vegetarian'])
+    def test_explicit_vegan(self):
+        self.assertEqual(dietary({'menu_groups':[{'category':'Vegan friendly','examples':['Капучино Альт']} ]})[0],['vegetarian','vegan'])
+    def test_no_inference_from_ingredients(self):
+        self.assertEqual(dietary({'cuisine':[{'id':'lean_cuisine_','name':'постная'}],'menu_groups':[{'category':'Овощи / Vegetables','examples':['Салат','Картофель']} ]})[0],[])
+    def test_conflicting_vegan_section(self):
+        self.assertEqual(dietary({'menu_groups':[{'category':'ВЕГАН','examples':['Токпокки с моцареллой']} ]})[0],[])
+    def test_mixed_section_is_not_vegan(self):
+        self.assertEqual(dietary({'menu_groups':[{'category':'Веганское / вегетарианское','examples':['Вегетарианский сэндвич']} ]})[0],['vegetarian'])
+    def test_explicit_item_not_entire_section(self):
+        self.assertEqual(dietary({'menu_groups':[{'category':'Основное меню','examples':['Веганский штрудель','Пицца с ветчиной']} ]})[0],['vegetarian','vegan'])
+    def test_negative_label(self):
+        self.assertEqual(dietary({'menu_groups':[{'category':'Not vegan','examples':['Сыр']} ]})[0],[])
 
 if __name__=='__main__':unittest.main()
