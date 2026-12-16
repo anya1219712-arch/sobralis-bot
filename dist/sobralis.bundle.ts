@@ -540,11 +540,11 @@ async function gcalCallback(d, url) {
       id: eventId,
       summary: confirmed ? m.title : `${m.title} \xB7 \u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E`,
       status: confirmed ? "confirmed" : "tentative",
-      location: v ? [v.name, v.address, v.metro ? `\u043C. ${v.metro}` : ""].filter(Boolean).join(", ") : void 0,
+      location: v ? [v.name, v.address, v.metro ? `\u043C. ${v.metro}` : ""].filter(Boolean).join(", ") : place.chosen === "none" && place.own ? String(place.own) : void 0,
       description: [
         confirmed ? "\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0432 Telegram-\u0431\u043E\u0442\u0435 \xAB\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C\xBB." : "\u041F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E: \u044D\u0442\u043E \u0432\u0440\u0435\u043C\u044F \u0441\u0435\u0439\u0447\u0430\u0441 \u043B\u0438\u0434\u0438\u0440\u0443\u0435\u0442 \u0432 \u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043D\u0438\u0438 \u0432 Telegram-\u0431\u043E\u0442\u0435 \xAB\u0421\u043E\u0431\u0440\u0430\u043B\u0438\u0441\u044C\xBB. \u041A\u043E\u0433\u0434\u0430 \u0432\u0441\u0442\u0440\u0435\u0447\u0443 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u0442, \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F4C5} \u0412 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C\xBB \u0432 \u0438\u0442\u043E\u0433\u043E\u0432\u043E\u0439 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435 \u2014 \u0441\u043E\u0431\u044B\u0442\u0438\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F, \u0434\u0443\u0431\u043B\u044F \u043D\u0435 \u0431\u0443\u0434\u0435\u0442.",
         ps.length ? `\u0418\u0434\u0443\u0442: ${ps.map((x) => x.name).join(", ")}.` : "",
-        place.chosen_url ? `\u041C\u0430\u0440\u0448\u0440\u0443\u0442: ${place.chosen_url}` : place.chosen === "none" ? "\u041C\u0435\u0441\u0442\u043E \u2014 \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435." : confirmed ? "" : "\u041C\u0435\u0441\u0442\u043E \u043F\u043E\u043A\u0430 \u0432\u044B\u0431\u0438\u0440\u0430\u044E\u0442 \u0432 \u0447\u0430\u0442\u0435."
+        place.chosen_url ? `\u041C\u0430\u0440\u0448\u0440\u0443\u0442: ${place.chosen_url}` : place.chosen === "none" ? place.own ? `\u041C\u0435\u0441\u0442\u043E: ${place.own}` : "\u041C\u0435\u0441\u0442\u043E \u2014 \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435." : confirmed ? "" : "\u041C\u0435\u0441\u0442\u043E \u043F\u043E\u043A\u0430 \u0432\u044B\u0431\u0438\u0440\u0430\u044E\u0442 \u0432 \u0447\u0430\u0442\u0435."
       ].filter(Boolean).join("\n"),
       start: { dateTime: mskLocal(start), timeZone: "Europe/Moscow" },
       end: { dateTime: mskLocal(end), timeZone: "Europe/Moscow" },
@@ -921,6 +921,21 @@ var Bot = class {
       const [rr] = await this.sql`select r.* from rounds r join meetings m on m.id = r.meeting_id
         where m.chat_id = ${chat.id} and r.review_message_id = ${msg.reply_to_message.message_id}`;
       if (rr) return this.saveComment(rr, from, text, msg.message_id);
+    }
+    const own = await this.session(`ownplace:${chat.id}`);
+    if (own && msg.reply_to_message?.message_id === own.id && text) {
+      const [ro] = await this.sql`select * from rounds where id = ${own.round}`;
+      await this.del(chat.id, own.id);
+      await this.sql`delete from sessions where key = ${`ownplace:${chat.id}`}`;
+      if (!ro) return;
+      const place = { ...ro.place ?? {}, own: text.replace(/\s+/g, " ").trim().slice(0, 120), own_by: nameOf(from) };
+      await this.sql`update rounds set place = ${this.sql.json(place)} where id = ${ro.id}`;
+      await this.event("own_place", { chat: chat.id, round: ro.id, user: from.id, test: ro.is_test });
+      if (ro.status === "confirmed" && place.card_id) {
+        const [fresh] = await this.sql`select * from rounds where id = ${ro.id}`;
+        return this.edit(chat.id, place.card_id, await this.cardText(ro.id), this.cardKb(fresh));
+      }
+      return this.renderSummary(ro.id);
     }
     const ask = await this.session(`askplan:${chat.id}`);
     if (ask && msg.reply_to_message?.message_id === ask.id && text) {
@@ -1316,7 +1331,8 @@ ${this.peopleLine(ps)}
     const st = Object.values(place.stations ?? {});
     if (place.chosen && place.chosen !== "none") t += `\u2705 <b>${esc(place.chosen_name ?? "")}</b>
 `;
-    else if (place.chosen === "none") t += `<i>\u0412\u044B\u0431\u0438\u0440\u0430\u0435\u0442\u0435 \u0441\u0430\u043C\u0438.</i>
+    else if (place.chosen === "none") t += place.own ? `\u2705 <b>${esc(place.own)}</b>
+` : `<i>\u0412\u044B\u0431\u0438\u0440\u0430\u0435\u0442\u0435 \u0441\u0430\u043C\u0438.</i>
 `;
     else {
       if (place.center) t += `\u0423\u0434\u043E\u0431\u043D\u0435\u0435 \u0432\u0441\u0435\u0433\u043E \u2014 \u043E\u043A\u043E\u043B\u043E <b>\u043C. ${esc(place.center)}</b>
@@ -1333,6 +1349,8 @@ ${place.mentioned.map((x) => `${esc(x.name)}${x.by ? ` \xB7 ${esc(x.by)}` : ""}`
       if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>\u041C\u0435\u0441\u0442\u043E \u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u0441\u0443\u0436\u0434\u0430\u043B\u0438 \u2014 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443 \xAB\u{1F4CD} \u041C\u0435\u0441\u0442\u0430\xBB.</i>
 `;
       if (!place.mentioned?.length) t += `<i>\u0415\u0441\u0442\u044C \u0441\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E \u043D\u0430 \u043F\u0440\u0438\u043C\u0435\u0442\u0435? \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0432 \u0447\u0430\u0442 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u{1F504} \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB \u2014 \u043F\u043E\u0441\u0442\u0430\u0432\u043B\u044E \u0435\u0433\u043E \u043F\u0435\u0440\u0432\u044B\u043C \u0432 \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0435.</i>
+`;
+      if (place.own) t += `\u270F\uFE0F <b>\u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E</b> \xB7 ${esc(place.own)}${place.own_by ? ` <i>\u2014 ${esc(place.own_by)}</i>` : ""}
 `;
       if (vpl.size) {
         const ids = [...vpl.keys()].filter((k) => k !== "none").map(Number);
@@ -1782,6 +1800,7 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
         const k = kind === "ts" ? "time" : "place";
         const on = await this.toggleVote(r, from, k, option);
         await this.event(kind === "ts" ? "slot_picked" : "place_confirmed", { chat: chatId, meeting: m.id, round: r.id, user: from.id, test: r.is_test, props: { option, on } });
+        if (kind === "pn" && on && !(r.place ?? {}).own) await this.askOwnPlace(chatId, r.id);
         if (await this.autoFinalize(r.id, from)) return this.answer(cb.id, "\u0412\u0441\u0435 \u043F\u0440\u043E\u0433\u043E\u043B\u043E\u0441\u043E\u0432\u0430\u043B\u0438 \u2014 \u0432\u0441\u0442\u0440\u0435\u0447\u0430 \u043D\u0430\u0437\u043D\u0430\u0447\u0435\u043D\u0430");
         if (kind === "vp" && msgId !== r.summary_message_id) await this.showCarousel(r.id, Number(c ?? 0), msgId);
         await this.renderSummary(r.id);
@@ -2191,10 +2210,24 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
 
 \u{1F5D3} <b>${slotText(ws(r), slot, true)}</b>
 ` + (place.chosen && place.chosen !== "none" ? `\u{1F4CD} <b>${esc(place.chosen_name)}</b>${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}
+` : "") + (place.chosen === "none" && place.own ? `\u{1F4CD} <b>${esc(place.own)}</b>
 ` : "") + await this.chosenCheck(r) + (going.length ? `\u{1F465} ${going.join(", ")}${maybe.length ? ` <i>+ \u043F\u043E\u0434 \u0432\u043E\u043F\u0440\u043E\u0441\u043E\u043C: ${maybe.join(", ")}</i>` : ""}
 ` : "") + (r.place?.decided ? `<i>${esc(r.place.decided)}</i>
 ` : "") + await this.calendarLine(r) + `
 <i>${r.day_reminder === "off" ? "\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435 \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u043E" : `\u041D\u0430\u043F\u043E\u043C\u043D\u044E ${day}`}.${m.recurrence === "weekly" ? " \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0443\u044E \u043D\u0435\u0434\u0435\u043B\u044E \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u0443\u044E \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438." : ""}</i>`;
+  }
+  /** «Место решим сами»: свободное поле — кино, парк, каток, свой адрес */
+  async askOwnPlace(chatId, roundId) {
+    const q = await this.sendTemp(
+      chatId,
+      roundId,
+      `\u{1F91D} <b>\u0421\u0432\u043E\u0451 \u043C\u0435\u0441\u0442\u043E</b>
+\u041A\u0443\u0434\u0430 \u0438\u0434\u0451\u0442\u0435? \u041E\u0442\u0432\u0435\u0442\u044C\u0442\u0435 \u043D\u0430 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u2014 \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 <i>\xAB\u041A\u0438\u043D\u043E \u041E\u043A\u0442\u044F\u0431\u0440\u044C, \u0437\u0430\u043B 3\xBB</i> \u0438\u043B\u0438 <i>\xAB\u043F\u0440\u043E\u0433\u0443\u043B\u043A\u0430 \u0432 \u041F\u0430\u0440\u043A\u0435 \u0413\u043E\u0440\u044C\u043A\u043E\u0433\u043E\xBB</i>.
+
+<i>\u0421\u0442\u0440\u043E\u043A\u0430 \u043F\u043E\u043F\u0430\u0434\u0451\u0442 \u0432 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443 \u0432\u0441\u0442\u0440\u0435\u0447\u0438, \u043D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u043D\u0438\u0435 \u0438 Google \u041A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u044C. \u041C\u043E\u0436\u043D\u043E \u043D\u0435 \u043E\u0442\u0432\u0435\u0447\u0430\u0442\u044C \u2014 \u0442\u043E\u0433\u0434\u0430 \u043C\u0435\u0441\u0442\u043E \u0440\u0435\u0448\u0438\u0442\u0435 \u0432 \u0447\u0430\u0442\u0435.</i>`,
+      this.kb([[["\u041D\u0435 \u043D\u0443\u0436\u043D\u043E", "np:later"]]])
+    );
+    if (q?.message_id) await this.setSession(`ownplace:${chatId}`, { id: q.message_id, round: roundId });
   }
   /** Средний чек выбранного места в итоговой карточке — только если каждый платит за себя */
   // deno-lint-ignore no-explicit-any
@@ -2305,7 +2338,8 @@ ${fresh.map((x) => `\xAB${esc((x.summary || x.comment).slice(0, 160))}\xBB \u201
       const place = r.place ?? {};
       await this.send(m.chat_id, `\u{1F514} <b>${when} \xB7 \xAB${esc(m.title)}\xBB</b>
 \u{1F5D3} <b>${fmtTime(r.confirmed_slot.start)}</b>` + (place.chosen && place.chosen !== "none" ? `
-\u{1F4CD} ${esc(place.chosen_name)}${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}` : "") + (ps.length ? `
+\u{1F4CD} ${esc(place.chosen_name)}${place.chosen_url ? ` \xB7 <a href="${place.chosen_url}">\u043C\u0430\u0440\u0448\u0440\u0443\u0442</a>` : ""}` : "") + (place.chosen === "none" && place.own ? `
+\u{1F4CD} ${esc(place.own)}` : "") + (ps.length ? `
 \u{1F465} ${ps.map((p) => mention(p.user_id, p.name)).join(", ")}` : ""));
       await this.event("reminder_sent", { chat: m.chat_id, meeting: m.id, round: r.id, test: r.is_test, props: { kind: "day_of", mode: r.day_reminder } });
       done.dayReminders++;
