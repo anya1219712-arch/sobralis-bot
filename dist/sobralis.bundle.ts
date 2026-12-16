@@ -280,7 +280,10 @@ function findSlots(people, duration, allowedDows, limit = 3) {
       if (who.length) cands.push({ dow, start, end, who, total });
     }
   }
-  cands.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow) || Math.abs(x.start - 19 * 60) - Math.abs(y.start - 19 * 60));
+  const key = (c) => `${c.dow}:${[...c.who].sort().join(",")}`;
+  const seen = new Set(cands.map((c) => `${key(c)}@${c.start}`));
+  const opens = (c) => !seen.has(`${key(c)}@${c.start - 30}`);
+  cands.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow) || Number(opens(y)) - Number(opens(x)) || Math.abs(x.start - 19 * 60) - Math.abs(y.start - 19 * 60));
   const out = [];
   for (const c of cands) {
     if (out.length >= limit) break;
@@ -290,6 +293,7 @@ function findSlots(people, duration, allowedDows, limit = 3) {
   for (const c of cands) {
     if (out.length >= limit) break;
     if (out.some((o) => o.dow === c.dow && Math.abs(o.start - c.start) < duration)) continue;
+    if (out.some((o) => o.dow === c.dow && o.who.length > c.who.length)) continue;
     if (!out.includes(c)) out.push(c);
   }
   return out.sort((x, y) => y.who.length - x.who.length || allowedDows.indexOf(x.dow) - allowedDows.indexOf(y.dow));
