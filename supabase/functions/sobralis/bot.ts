@@ -695,6 +695,7 @@ export class Bot {
     return { people, evidence, stations, venues, format: null as string | null, vibe: null as string | null, via: "text" };
   }
 
+  /** Сводка: путь (пройденные шаги зачёркнуты) → участники → время → место; служебное — в свёрнутой цитате */
   async summaryText(roundId: string) {
     const { r, m } = await this.roundCtx(roundId);
     const an = (await this.session(`an:${r.id}`)) ?? {};
@@ -704,55 +705,66 @@ export class Bot {
     const names = new Map(ps.map((p) => [p.user_id, p.name]));
     const vs = await this.votes(r.id);
     const vt = tally(vs, "time"), vpl = tally(vs, "place");
+    const collecting = r.status === "collecting";
+    const bud = await this.budgetInfo(r);
     let t = `📋 <b>«${esc(m.title)}» · сводка</b>\n\n`;
-    if (r.status === "collecting") t += this.checklist(ps, slots, place, vs, await this.budgetInfo(r)) + "\n\n";
+    if (collecting) t += this.checklist(ps, slots, place, vs, bud) + "\n\n";
+
+    // участники
     t += `👥 <b>Участники</b>\n${this.peopleLine(ps)}\n`;
-    if (an.noData?.length) t += `<i>Нет данных по времени: ${an.noData.map(esc).join(", ")}. Напишите в чат и повторите /collect.</i>\n`;
+    if (an.noData?.length) t += `<i>Пока не написали, когда могут: ${an.noData.map(esc).join(", ")}.</i>\n`;
     if (an.noneWeek?.length) t += `<i>На этой неделе не смогут: ${an.noneWeek.map(esc).join(", ")}.</i>\n`;
+
+    // время
     t += `\n🗓 <b>Время</b>${r.picked_slot ? "" : ` · ${fmtDur(m.duration_min)}`}\n`;
     if (r.picked_slot) t += `✅ <b>${slotText(ws(r), r.picked_slot, true)}</b>\n`;
-    else if (!slots.length) t += `<i>Пока мало данных. Напишите в чат, когда удобно — например, «чт после 19», — и повторите /collect.</i>\n`;
+    else if (!slots.length) t += `<i>пока нет вариантов</i>\n`;
     else t += slots.map((s, i) => {
       const who = s.who.length === s.total ? "<i>могут все</i>" : `<i>могут ${s.who.length} из ${s.total}: ${s.who.map((id) => esc(names.get(id) ?? "")).join(", ")}</i>`;
       const v = vt.get(slotKey(s)) ?? [];
-      return `${["⭐", "2️⃣", "3️⃣"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)} — ${who}` +
+      return `${["⭐", "2️⃣", "3️⃣"][i] ?? `${i + 1}.`} ${i === 0 ? `<b>${slotText(ws(r), s)}</b>` : slotText(ws(r), s)}\n      ${who}` +
         (v.length ? `\n      ✅ <b>${v.length}</b> · ${v.map(esc).join(", ")}` : "");
-    }).join("\n\n") + "\n"; // длинные варианты не сливаются: между ними пустая строка
+    }).join("\n\n") + "\n";
+
+    // место
     t += `\n📍 <b>Место</b>\n`;
     const st = Object.values(place.stations ?? {}) as { name: string; station: string }[];
     if (place.chosen && place.chosen !== "none") t += `✅ <b>${esc(place.chosen_name ?? "")}</b>\n`;
     else if (place.chosen === "none") t += place.own ? `✅ <b>${esc(place.own)}</b>\n` : `<i>Выбираете сами.</i>\n`;
     else {
       if (place.center) t += `Удобнее всего — около <b>м. ${esc(place.center)}</b>\n`;
-      const det: string[] = [];
-      if (st.length) det.push(`<b>Откуда едут</b>\n${st.map((x) => `${esc(x.name)} — ${esc(x.station)}`).join("\n")}`);
-      if (place.mentioned?.length) det.push(`<b>Предлагали</b>\n${place.mentioned.map((x: { name: string; by?: string }) => `${esc(x.name)}${x.by ? ` · ${esc(x.by)}` : ""}`).join("\n")}`);
-      if (place.goal && GOALS[place.goal]) det.push(`<b>Цель</b> · ${GOALS[place.goal].label}`);
-      else if (place.format || place.vibe || place.price) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" · ")}`);
-      if (det.length) t += `<blockquote expandable>${det.join("\n\n")}</blockquote>\n`;
-      if (!st.length && !place.mentioned?.length && !vpl.size) t += `<i>Место ещё не обсуждали — откройте подборку «📍 Места».</i>\n`;
-      if (!place.mentioned?.length) t += `<i>Есть своё место на примете? Напишите название в чат и нажмите «🔄 Обновить» — поставлю его первым в подборке.</i>\n`;
-      if (place.own) t += `✏️ <b>Своё место</b> · ${esc(place.own)}${place.own_by ? ` <i>— ${esc(place.own_by)}</i>` : ""}\n`;
+      if (place.goal && GOALS[place.goal]) t += `Цель · ${GOALS[place.goal].label}\n`;
+      if (place.own) t += `\n✏️ <b>Своё место</b> · ${esc(place.own)}${place.own_by ? ` <i>— ${esc(place.own_by)}</i>` : ""}\n`;
       if (vpl.size) {
         const ids = [...vpl.keys()].filter((k) => k !== "none").map(Number);
         const vn: { id: number; name: string }[] = ids.length ? await this.sql`select id, name from venues where id in ${this.sql(ids)}` : [];
-        t += [...vpl.entries()].sort((a, b) => b[1].length - a[1].length)
+        t += "\n" + [...vpl.entries()].sort((a, b) => b[1].length - a[1].length)
           .map(([k, who]) => `✅ <b>${k === "none" ? "Решим сами" : esc(vn.find((x) => String(x.id) === k)?.name ?? "место")}</b> · ${who.length} — ${who.map(esc).join(", ")}`).join("\n\n") + "\n";
-      }
+      } else if (!place.center) t += `<i>пока не выбрали — откройте «📍 Места»</i>\n`;
     }
-    if (r.status === "collecting" && slots.length) {
+
+    // подробности и служебное — свёрнуто, чтобы не мешало читать главное
+    const det: string[] = [];
+    if (collecting && !place.chosen) {
+      if (st.length) det.push(`<b>Откуда едут</b>\n${st.map((x) => `${esc(x.name)} — ${esc(x.station)}`).join("\n")}`);
+      if (place.mentioned?.length) det.push(`<b>Предлагали в чате</b>\n${place.mentioned.map((x: { name: string; by?: string }) => `${esc(x.name)}${x.by ? ` · ${esc(x.by)}` : ""}`).join("\n")}`);
+      if (!bud.v2 && (place.format || place.vibe || place.price)) det.push(`<b>Формат</b> · ${[place.format && FORMATS[place.format], place.vibe && VIBES[place.vibe], place.price && `${PRICES[place.price]} (${PRICE_HINT[place.price]})`].filter(Boolean).join(" · ")}`);
+      if (!place.mentioned?.length) det.push(`<b>Своё место</b>\nНапишите название в чат и нажмите «🔄 Обновить» — поставлю его первым в подборке.`);
+    }
+    if (collecting && slots.length) {
       const st2 = await this.voteState(r.id);
-      t += `\n<i>Голосуйте кнопками ниже — можно за несколько вариантов. Проголосовали: ${st2.votedBoth} из ${st2.active}. ` +
-        `Назначу встречу, когда проголосуют все${st2.canFix ? " — или нажмите «Назначить по голосам»" : ""}.</i>\n`;
+      det.push(`<b>Как голосуем</b>\nМожно за несколько вариантов. Проголосовали: ${st2.votedBoth} из ${st2.active}. ` +
+        `Назначу встречу, когда проголосуют все${st2.canFix ? " — или по большинству кнопкой «Назначить по голосам»" : ""}.`);
       if (this.env.google) {
         const cal: { name: string }[] = await this.sql`select name from calendar_events where round_id = ${r.id} order by created_at`;
-        if (cal.length) t += `📅 <i>Предварительно в Google Календаре у: ${cal.map((x) => esc(x.name)).join(", ")}. После назначения нажмите кнопку в итоговой карточке — событие обновится.</i>\n`;
+        if (cal.length) det.push(`<b>Google Календарь</b>\nПредварительно у: ${cal.map((x) => esc(x.name)).join(", ")}. После назначения нажмите кнопку в итоговой карточке — событие обновится.`);
       }
     }
-    if (an.via === "llm") t += `\n<i>Собрано с помощью ИИ — проверьте детали.</i>`;
+    if (an.via === "llm") det.push(`<i>Собрано с помощью ИИ — проверьте детали.</i>`);
+    if (det.length) t += `\n<blockquote expandable><b>Подробнее</b>\n\n${det.join("\n\n")}</blockquote>`;
     return t;
   }
-  /** Чек-лист договорённости и подсказка, что сделать дальше — чтобы не помнить команды. */
+  /** Путь договорённости: пройденные шаги зачёркнуты, текущий — со стрелкой и подсказкой, что сделать */
   // deno-lint-ignore no-explicit-any
   checklist(ps: { user_id: number; status: string }[], slots: Slot[], place: any, vs: { user_id: number; kind: string }[], bud?: BudgetInfo) {
     const act = ps.filter((p) => p.status !== "no");
@@ -760,28 +772,18 @@ export class Bot {
     const votedT = new Set(vs.filter((v) => v.kind === "time").map((v) => v.user_id));
     const votedP = new Set(vs.filter((v) => v.kind === "place").map((v) => v.user_id));
     const both = act.filter((p) => votedT.has(p.user_id) && votedP.has(p.user_id)).length;
-    const bare = (t: string) => bud?.v2 ? t.replace(/^\S+\s+/, "") : t;
-    const items = ([
-      [act.length > 0, "Участники", act.length ? `${act.length} в опросе` : "отметьтесь в опросе «Кто идёт?» выше"],
-      [slots.length > 0, "Дата и время", slots.length ? `${slots.length} ${plural(slots.length, "вариант", "варианта", "вариантов")}` : "напишите в чат, когда удобно, — например «чт после 19»"],
-      [st > 0, "Откуда едут", st ? `${st} из ${act.length}` : "напишите в чат, с какого метро удобно ехать"],
-      bud?.v2 ? [!!place.goal, "Цель встречи", place.goal ? GOALS[place.goal]?.label ?? "" : "кнопка «⭐ Цель встречи» — подберу места под неё"]
-      : [!!(place.format || place.vibe), "Формат", place.format || place.vibe ? [place.format && bare(FORMATS[place.format]), place.vibe && bare(VIBES[place.vibe])].filter(Boolean).join(" · ") : "кнопка «🎯 Формат и бюджет»"],
-      bud?.v2 ? (bud.work ? null
-        : [bud.any, "Бюджет", bud.any ? "учтён в подборке, суммы видит только бот" : "каждый может тихо отметить свой — кнопка «✏️ Бюджет»"])
-      : [!!place.price, "Бюджет", place.price ? `${PRICES[place.price]}, ${PRICE_HINT[place.price]}` : "кнопка «🎯 Формат и бюджет»"],
-      [act.length > 0 && both === act.length, "Голосование", `${both} из ${act.length} за время и место`],
-    ] as ([boolean, string, string] | null)[]).filter((x): x is [boolean, string, string] => !!x);
-    const next = !act.length ? "отметьтесь в опросе «Кто идёт?»"
-      : !slots.length ? "напишите в чат, когда можете, и нажмите «🔄 Обновить»"
-      : !st && !(place.mentioned ?? []).length ? "напишите в чат, с какого метро удобно, и нажмите «🔄 Обновить» — подберу места посередине"
-      : bud?.v2 ? (!place.goal && !bud.work && !bud.any ? "выберите цель встречи и бюджет — «⭐ Цель встречи» и «✏️ Бюджет», или сразу голосуйте"
-        : !place.goal ? "выберите цель встречи — «⭐ Цель встречи», или сразу голосуйте" : both < act.length ? "проголосуйте за время и место кнопками ниже" : "всё готово — назначаю встречу")
-      : !place.format && !place.price ? "уточните формат и бюджет — «🎯 Формат и бюджет», или сразу голосуйте"
-      : both < act.length ? "проголосуйте за время и место кнопками ниже"
-      : "всё готово — назначаю встречу";
-    return `<b>Чек-лист</b>\n` + items.map(([ok, name, hint]) => `${ok ? "✅" : "▫️"} <b>${name}</b> — ${ok ? hint : `<i>${hint}</i>`}`).join("\n") +
-      `\n\n➡️ <b>Следующий шаг:</b> ${next}`;
+    const steps: [boolean, string, string][] = [
+      [act.length > 0, "Кто идёт", "отметьтесь в опросе «Кто идёт?» выше"],
+      [slots.length > 0, "Время", "напишите в чат, когда удобно (например «чт после 19»), и нажмите «🔄 Обновить»"],
+      [st > 0 || (place.mentioned ?? []).length > 0, "Откуда едут", "напишите в чат, с какого метро удобно, и нажмите «🔄 Обновить» — подберу места посередине"],
+      [act.length > 0 && both === act.length, "Голосуем", `проголосовали ${both} из ${act.length}, кнопки ниже`],
+    ];
+    const cur = steps.findIndex(([ok]) => !ok);
+    const lines = steps.map(([ok, name, hint], i) => ok ? `✅ <s>${name}</s>` : i === cur ? `➡️ <b>${name}</b> — ${hint}` : `▫️ ${name}`);
+    // необязательное — одной строкой, и только пока не выбрано; про бюджет при тихом выборе не пишем
+    const opt = bud?.v2 ? (!place.goal ? "по желанию — «⭐ Цель встречи»" + (bud.work ? "" : " и «✏️ Бюджет»") : "")
+      : !place.format && !place.price ? "по желанию — «🎯 Формат и бюджет»" : "";
+    return `<blockquote>${lines.join("\n")}${opt ? `\n<i>${opt}</i>` : ""}</blockquote>` + (cur < 0 ? `\n✅ <b>Всё готово — назначаю встречу</b>` : "");
   }
   async summaryKb(roundId: string) {
     const { r } = await this.roundCtx(roundId);
