@@ -1104,7 +1104,7 @@ export class Bot {
       (!rule.v2 && (v.avg_check || v.ya_rating) ? `${v.avg_check ? `💰 ${esc(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " · " : ""}${v.ya_rating ? `Яндекс ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}\n` : "") +
       (rt?.n ? `⭐ <b>${String(rt.place).replace(".", ",")}</b> из 5 · ${rt.n} ${plural(rt.n, "оценка", "оценки", "оценок")} наших пользователей${rt.vibe ? ` · атмосфера ${String(rt.vibe).replace(".", ",")}` : ""}\n` : "") +
       (v.moderation === "watch" ? `⚠️ <i>На проверке: были жалобы от пользователей</i>\n` : "") +
-      menuLines(menu) +
+      menuLines(menu, selectedDiet(place)) +
       `<blockquote>${esc(v.description)}</blockquote>\n` +
       (fresh.length ? `<blockquote expandable><b>Отзывы</b>\n${fresh.map((x) => `«${esc((x.summary || x.comment).slice(0, 160))}» — ${esc(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>\n` : "") +
       `${[v.formats.map((f: string) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x: string) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" · ")}\n\n` +
