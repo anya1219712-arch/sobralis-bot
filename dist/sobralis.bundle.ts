@@ -97,13 +97,19 @@ function matchesDiet(venue, key) {
   const keys = venueMenu(venue)?.diet_keys ?? [];
   return keys.includes(key) || key === "vegetarian" && keys.includes("vegan");
 }
-var dietNote = (menu) => menu?.diet_keys?.includes("vegan") ? "\u{1F331} \u0415\u0441\u0442\u044C \u0432\u0435\u0433\u0430\u043D\u0441\u043A\u043E\u0435" : menu?.diet_keys?.includes("vegetarian") ? "\u{1F331} \u0415\u0441\u0442\u044C \u0432\u0435\u0433\u0435\u0442\u0430\u0440\u0438\u0430\u043D\u0441\u043A\u043E\u0435" : "";
-function menuLines(menu) {
+var dietNote = (menu, diet) => {
+  const keys = menu?.diet_keys ?? [];
+  const key = diet && (keys.includes(diet) || diet === "vegetarian" && keys.includes("vegan")) ? diet : keys.includes("vegan") ? "vegan" : keys.includes("vegetarian") ? "vegetarian" : null;
+  return key === "vegan" ? "\u{1F331} \u0415\u0441\u0442\u044C \u0432\u0435\u0433\u0430\u043D\u0441\u043A\u0438\u0435 \u043F\u043E\u0437\u0438\u0446\u0438\u0438" : key === "vegetarian" ? "\u{1F331} \u0415\u0441\u0442\u044C \u0432\u0435\u0433\u0435\u0442\u0430\u0440\u0438\u0430\u043D\u0441\u043A\u0438\u0435 \u043F\u043E\u0437\u0438\u0446\u0438\u0438" : "";
+};
+function menuLines(menu, diet) {
   if (!menu) return "";
   const prefix = menu.status === "limited" ? "\u041F\u043E \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435" : menu.status === "not_food" ? "\u0424\u043E\u0440\u043C\u0430\u0442" : menu.status === "unpublished" ? "\u041C\u0435\u043D\u044E" : menu.scope === "network" ? "\u0412 \u043C\u0435\u043D\u044E \u0441\u0435\u0442\u0438" : "\u0412 \u043C\u0435\u043D\u044E";
+  const note = dietNote(menu, diet);
   return (menu.cuisine ? `${menu.label}: <b>${escape2(menu.cuisine)}</b>
-` : "") + `${prefix}: ${escape2(menu.highlights)}${dietNote(menu) ? ` \xB7 ${dietNote(menu)}` : ""}
-`;
+` : "") + `${prefix}: ${escape2(menu.highlights)}
+` + (note ? `${note}
+` : "");
 }
 var menuLinkLabel = (menu) => menu.status === "unpublished" ? "\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043C\u0435\u043D\u044E" : menu.status === "not_food" ? "\u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u043C\u0435\u0441\u0442\u0430" : menu.scope === "network" ? "\u041C\u0435\u043D\u044E \u0441\u0435\u0442\u0438" : "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043C\u0435\u043D\u044E";
 
@@ -2024,7 +2030,7 @@ ${det.join("\n\n")}</blockquote>`;
 ` : "") + (!rule.v2 && (v.avg_check || v.ya_rating) ? `${v.avg_check ? `\u{1F4B0} ${esc2(v.avg_check)}` : ""}${v.avg_check && v.ya_rating ? " \xB7 " : ""}${v.ya_rating ? `\u042F\u043D\u0434\u0435\u043A\u0441 ${String(Math.round(v.ya_rating * 10) / 10).replace(".", ",")}${v.ya_reviews ? ` (${v.ya_reviews})` : ""}` : ""}
 ` : "") + (rt?.n ? `\u2B50 <b>${String(rt.place).replace(".", ",")}</b> \u0438\u0437 5 \xB7 ${rt.n} ${plural(rt.n, "\u043E\u0446\u0435\u043D\u043A\u0430", "\u043E\u0446\u0435\u043D\u043A\u0438", "\u043E\u0446\u0435\u043D\u043E\u043A")} \u043D\u0430\u0448\u0438\u0445 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439${rt.vibe ? ` \xB7 \u0430\u0442\u043C\u043E\u0441\u0444\u0435\u0440\u0430 ${String(rt.vibe).replace(".", ",")}` : ""}
 ` : "") + (v.moderation === "watch" ? `\u26A0\uFE0F <i>\u041D\u0430 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0435: \u0431\u044B\u043B\u0438 \u0436\u0430\u043B\u043E\u0431\u044B \u043E\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u0439</i>
-` : "") + menuLines(menu) + `<blockquote>${esc2(v.description)}</blockquote>
+` : "") + menuLines(menu, selectedDiet(place)) + `<blockquote>${esc2(v.description)}</blockquote>
 ` + (fresh.length ? `<blockquote expandable><b>\u041E\u0442\u0437\u044B\u0432\u044B</b>
 ${fresh.map((x) => `\xAB${esc2((x.summary || x.comment).slice(0, 160))}\xBB \u2014 ${esc2(x.name)}, ${MONTHS[new Date(x.created_at).getUTCMonth()]}`).join("\n")}</blockquote>
 ` : "") + `${[v.formats.map((f) => FORMATS[f]).filter(Boolean).join(" "), v.vibes.map((x) => VIBES[x]).filter(Boolean).join(" ")].filter(Boolean).join(" \xB7 ")}
