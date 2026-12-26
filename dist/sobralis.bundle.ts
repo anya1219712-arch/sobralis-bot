@@ -852,7 +852,7 @@ async function gcalCallback(d, url) {
     if (ev.status === 409) {
       const got = await f(`${base}/${eventId}`, { headers: auth });
       const gj = await got.json();
-      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) && gj.summary === body.summary && (gj.location ?? "") === (body.location ?? "");
+      const same = got.ok && sameEvent(gj, body);
       if (same) {
         ev = new Response(JSON.stringify(gj), { status: 200 });
         step = "existing";
@@ -882,6 +882,11 @@ async function gcalCallback(d, url) {
     await log(d, { round_id: r.id, step: "insert", status: "error", error: msg.slice(0, 300), sub_hash: subHash, ms: Date.now() - t0, is_test: r.is_test });
     return redirect(resultLink(d, { status: "error", reason: humanReason(msg), retry, title: m.title }));
   }
+}
+function sameEvent(gj, body) {
+  const t = (x) => String(x ?? "").slice(0, 16);
+  const txt = (x) => String(x ?? "").replace(/\r\n/g, "\n").trim();
+  return gj?.status !== "cancelled" && t(gj?.start?.dateTime) === t(body.start.dateTime) && t(gj?.end?.dateTime) === t(body.end.dateTime) && gj?.summary === body.summary && (gj?.status ?? "confirmed") === body.status && txt(gj?.location) === txt(body.location) && txt(gj?.description) === txt(body.description);
 }
 async function calendarLog(d, includeTest) {
   return await d.sql`select to_char(l.created_at at time zone 'Europe/Moscow', 'YYYY-MM-DD HH24:MI:SS') as at_msk,
