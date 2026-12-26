@@ -201,8 +201,7 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
       // если встречу пересобрали и время или место поменялись — обновляем то же событие, а не создаём новое
       const got = await f(`${base}/${eventId}`, { headers: auth });
       const gj = await got.json();
-      const same = got.ok && gj.status !== "cancelled" && String(gj.start?.dateTime ?? "").startsWith(body.start.dateTime.slice(0, 16)) && gj.summary === body.summary &&
-        (gj.location ?? "") === (body.location ?? "");
+      const same = got.ok && sameEvent(gj, body);
       if (same) { ev = new Response(JSON.stringify(gj), { status: 200 }); step = "existing"; }
       else {
         ev = await f(`${base}/${eventId}`, { method: "PUT", headers: auth, body: JSON.stringify(body) });
@@ -229,6 +228,20 @@ export async function gcalCallback(d: CalendarDeps, url: URL) {
     await log(d, { round_id: r.id, step: "insert", status: "error", error: msg.slice(0, 300), sub_hash: subHash, ms: Date.now() - t0, is_test: r.is_test });
     return redirect(resultLink(d, { status: "error", reason: humanReason(msg), retry, title: m.title }));
   }
+}
+
+/** Совпадает ли событие в календаре с тем, что бот отправил бы сейчас: начало, окончание, название, статус, место и описание
+ *  (в описании — кто идёт и маршрут). Любое расхождение — обновляем то же событие, а не возвращаем старое. */
+export function sameEvent(gj: any, body: { start: { dateTime: string }; end: { dateTime: string }; summary: string; status: string; location?: string; description: string }) {
+  const t = (x: unknown) => String(x ?? "").slice(0, 16);
+  const txt = (x: unknown) => String(x ?? "").replace(/\r\n/g, "\n").trim();
+  return gj?.status !== "cancelled" &&
+    t(gj?.start?.dateTime) === t(body.start.dateTime) &&
+    t(gj?.end?.dateTime) === t(body.end.dateTime) &&
+    gj?.summary === body.summary &&
+    (gj?.status ?? "confirmed") === body.status &&
+    txt(gj?.location) === txt(body.location) &&
+    txt(gj?.description) === txt(body.description);
 }
 
 /** Публичный журнал без личных данных: время, встреча (первые символы ID), шаг, статус, ID события, ошибка. */
