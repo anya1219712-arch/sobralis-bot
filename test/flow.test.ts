@@ -434,6 +434,34 @@ globalThis.fetch = realFetch;
   check("повтор того же действия: дубль не создаётся, возвращается то же событие",
     again.searchParams.get("status") === "existing" && store.size === 1 && again.searchParams.get("link") === okU.searchParams.get("link") &&
     (await sql`select count(*)::int n from calendar_events where round_id = ${rid}`)[0].n === 1, again.toString());
+  // повтор после изменений во встрече: сравниваем не только начало, название и место, но и окончание и описание (кто идёт)
+  const goingBefore = (await sql`select user_id, name from participants where round_id = ${rid} and status = 'going' order by updated_at`);
+  const leaver = goingBefore[goingBefore.length - 1];
+  await sql`update participants set status = 'no' where round_id = ${rid} and user_id = ${leaver.user_id}`;
+  const goM = await get(`/gcal?r=${rid}&s=${sig}`);
+  const upM = new URL(await get(`/gcal/callback?code=c2m&state=${encodeURIComponent(new URL(goM).searchParams.get("state")!)}`));
+  const evM = store.get(ev.id);
+  check("состав изменился (кто-то отказался): повторное нажатие обновляет список «Идут» в том же событии",
+    upM.searchParams.get("status") === "ok" && store.size === 1 && !new RegExp(`[ ,]${leaver.name}[,.]`).test(evM.description) && /Идут:/.test(evM.description), [upM.toString(), evM.description]);
+  await sql`update participants set status = 'going' where round_id = ${rid} and user_id = ${leaver.user_id}`;
+  const goJ = await get(`/gcal?r=${rid}&s=${sig}`);
+  const upJ = new URL(await get(`/gcal/callback?code=c2j&state=${encodeURIComponent(new URL(goJ).searchParams.get("state")!)}`));
+  check("участник присоединился позже: он снова в описании события, дубля нет",
+    upJ.searchParams.get("status") === "ok" && store.size === 1 && store.get(ev.id).description.includes(leaver.name), store.get(ev.id).description);
+  const [slotRow] = await sql`select confirmed_slot from rounds where id = ${rid}`;
+  await sql`update rounds set confirmed_slot = ${sql.json({ ...slotRow.confirmed_slot, end: slotRow.confirmed_slot.end + 30 })} where id = ${rid}`;
+  const goD = await get(`/gcal?r=${rid}&s=${sig}`);
+  const upD = new URL(await get(`/gcal/callback?code=c2d&state=${encodeURIComponent(new URL(goD).searchParams.get("state")!)}`));
+  check("длительность изменилась при том же начале: окончание события обновлено (20:30 → 21:00)",
+    upD.searchParams.get("status") === "ok" && store.size === 1 && store.get(ev.id).start.dateTime === "2026-12-10T19:00:00" && store.get(ev.id).end.dateTime === "2026-12-10T21:00:00", store.get(ev.id));
+  await sql`update rounds set confirmed_slot = ${sql.json(slotRow.confirmed_slot)} where id = ${rid}`;
+  const goS = await get(`/gcal?r=${rid}&s=${sig}`);
+  const sameAgain = new URL(await get(`/gcal/callback?code=c2s&state=${encodeURIComponent(new URL(goS).searchParams.get("state")!)}`));
+  check("длительность вернули обратно: окончание события снова 20:30",
+    sameAgain.searchParams.get("status") === "ok" && store.get(ev.id).end.dateTime === "2026-12-10T20:30:00", sameAgain.toString());
+  const goS2 = await get(`/gcal?r=${rid}&s=${sig}`);
+  const same2 = new URL(await get(`/gcal/callback?code=c2t&state=${encodeURIComponent(new URL(goS2).searchParams.get("state")!)}`));
+  check("второе нажатие без изменений — статус «уже в календаре», PUT не отправляется", same2.searchParams.get("status") === "existing", same2.toString());
   failNext = 1; store.clear(); await sql`delete from calendar_events`;
   const go3 = await get(`/gcal?r=${rid}&s=${await linkSig("s", rid)}`);
   const err = new URL(await get(`/gcal/callback?code=c3&state=${encodeURIComponent(new URL(go3).searchParams.get("state")!)}`));
